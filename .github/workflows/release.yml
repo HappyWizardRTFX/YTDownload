@@ -2,6 +2,11 @@ name: Build & Release (Windows + macOS)
 
 on:
   workflow_dispatch:
+    inputs:
+      macos_runner:
+        description: 'macOS runner label'
+        required: false
+        default: 'macos-15'
   push:
     tags:
       - 'v*'
@@ -66,7 +71,7 @@ jobs:
 
   build-macos:
     name: macOS Universal Build & UI Test
-    runs-on: macos-latest
+    runs-on: ${{ inputs.macos_runner || 'macos-15' }}
     steps:
       - uses: actions/checkout@v4
 
