@@ -448,8 +448,42 @@ enum PreviewService {
                let html = String(data: htmlData, encoding: .utf8) {
                 parseYouTubeWatchHtml(item, html: html)
             }
+            if item.streams.isEmpty || item.durationSeconds <= 0 {
+                populateFallbackViaYtDlp(item)
+            }
+        } else if !item.isPlaylist && item.durationSeconds <= 0 {
+            populateFallbackViaYtDlp(item)
         }
         item.loaded = true
+    }
+
+    private static func populateFallbackViaYtDlp(_ item: LinkPreviewItem) {
+        guard let ytdlp = ToolPaths.findTool("yt-dlp") else { return }
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: ytdlp)
+        p.arguments = ["--ignore-config", "--no-playlist", "--skip-download", "--no-warnings",
+                       "--print", "%(duration)s|%(width)s|%(height)s", "--", item.url]
+        p.environment = ToolPaths.environmentWithToolPath()
+        let outPipe = Pipe()
+        p.standardOutput = outPipe
+        p.standardError = Pipe()
+        guard (try? p.run()) != nil else { return }
+        let deadline = Date().addingTimeInterval(6.5)
+        while p.isRunning && Date() < deadline {
+            Thread.sleep(forTimeInterval: 0.05)
+        }
+        if p.isRunning { p.terminate(); return }
+        let data = outPipe.fileHandleForReading.readDataToEndOfFile()
+        guard let line = String(data: data, encoding: .utf8)?.components(separatedBy: .newlines).first else { return }
+        let parts = line.split(separator: "|").map(String.init)
+        if parts.count >= 3 {
+            if item.durationSeconds <= 0, let d = Double(parts[0]), d > 0 {
+                item.durationSeconds = Int(d.rounded())
+            }
+            if item.streams.isEmpty, let w = Int(parts[1]), let h = Int(parts[2]), w >= 120, h >= 120 {
+                item.setStreams([VideoStreamRes(width: w, height: h, fps: 0, label: "\(min(w, h))p")])
+            }
+        }
     }
 
     static func parseYouTubeWatchHtml(_ item: LinkPreviewItem, html: String) {

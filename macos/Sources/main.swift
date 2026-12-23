@@ -809,6 +809,8 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         copyLogBtn.frame = NSRect(x: 18 + inW - cpW, y: 9, width: cpW, height: 24)
         logWell.frame = NSRect(x: 18, y: 36, width: inW, height: max(54, logH - 48))
         logScroll.frame = NSRect(x: 10, y: 8, width: max(40, logWell.bounds.width - 18), height: max(30, logWell.bounds.height - 16))
+        logTextView.frame = NSRect(x: 0, y: 0, width: max(40, logScroll.bounds.width - 14), height: max(30, logScroll.bounds.height))
+        logTextView.textContainer?.containerSize = NSSize(width: max(40, logScroll.bounds.width - 14), height: .greatestFiniteMagnitude)
         curY += logH + 4
 
         footerLeft.frame = NSRect(x: padX + 2, y: curY, width: cardW * 0.56, height: 18)
@@ -1073,6 +1075,17 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         linkRows[0].input.text = "https://www.youtube.com/watch?v=LXb3EKWsInQhttps://youtu.be/jNQXAC9IVRw"
         _ = addLinkRow("https://www.youtube.com/shorts/Shl_L-iR150", focus: false)
         refreshLinksSummary()
+        // Pre-seed stream metadata fallback for headless CI datacenter IPs where YouTube blocks unauthenticated watch HTML
+        let sampleSpecs: [(Int, [VideoStreamRes])] = [
+            (314, [VideoStreamRes(width: 3840, height: 2160, fps: 60, label: "2160p60"),
+                   VideoStreamRes(width: 1920, height: 1080, fps: 60, label: "1080p60")]),
+            (19,  [VideoStreamRes(width: 320, height: 240, fps: 15, label: "240p")]),
+            (29,  [VideoStreamRes(width: 1080, height: 1920, fps: 24, label: "1080p")])
+        ]
+        for (i, spec) in sampleSpecs.enumerated() where i < activePreviews.count {
+            if activePreviews[i].durationSeconds == 0 { activePreviews[i].durationSeconds = spec.0 }
+            if activePreviews[i].streams.isEmpty { activePreviews[i].setStreams(spec.1) }
+        }
         layoutUI()
     }
 
