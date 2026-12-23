@@ -84,8 +84,8 @@ jobs:
         run: |
           ./macos/dist/YTDownload.app/Contents/MacOS/YTDownload --ui-test macos-ui-report.json
           cat macos-ui-report.json
-          ./macos/dist/YTDownload.app/Contents/MacOS/YTDownload --render-preview macos-en.png en "~/Downloads/YTDownload"
-          ls -lh macos-en.png macos/dist/YTDownload-macOS-Universal.dmg macos/dist/YTDownload-macOS-Universal.zip
+          ./macos/dist/YTDownload.app/Contents/MacOS/YTDownload --render-preview macos/dist/macos-en.png en "~/Downloads/YTDownload"
+          ls -lh macos/dist/macos-en.png macos/dist/YTDownload-macOS-Universal.dmg macos/dist/YTDownload-macOS-Universal.zip
 
       - uses: actions/upload-artifact@v4
         with:
@@ -93,7 +93,11 @@ jobs:
           path: |
             macos/dist/YTDownload-macOS-Universal.dmg
             macos/dist/YTDownload-macOS-Universal.zip
-            macos-en.png
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-screenshot
+          path: macos/dist/macos-en.png
 
   publish-release:
     name: Publish GitHub Release
