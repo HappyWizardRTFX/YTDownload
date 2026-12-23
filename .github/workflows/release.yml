@@ -1,0 +1,141 @@
+name: Build & Release (Windows + macOS)
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    name: Windows x64 Build & UI Test
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Compile YTDownload.exe & run UI regression suite
+        shell: pwsh
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File .\windows\source\build.ps1
+          if ($LASTEXITCODE -ne 0) { throw "Windows build failed" }
+          $p = Start-Process -FilePath .\windows\YTDownload.exe -ArgumentList @('--ui-test', 'win-ui-report.json') -Wait -PassThru
+          Get-Content .\win-ui-report.json -Raw
+          if ($p.ExitCode -ne 0) { throw "Windows UI regression failed" }
+
+      - name: Bundle standalone media tools & create YTDownload-Windows-x64.zip
+        shell: pwsh
+        run: |
+          $stage = Join-Path $PWD 'stage\YTDownload'
+          $tools = Join-Path $stage 'tools'
+          New-Item -ItemType Directory -Path $tools -Force | Out-Null
+
+          Copy-Item .\windows\YTDownload.exe -Destination "$stage\YTDownload.exe" -Force
+          Copy-Item .\LICENSE -Destination "$stage\LICENSE.txt" -Force
+
+          @"
+          YTDownload 2.4 — Video & Playlist Studio (Windows 10/11 x64)
+          ============================================================
+          Launch: double-click YTDownload.exe.
+          Keep the 'tools' folder next to YTDownload.exe.
+          "@ | Set-Content -Path "$stage\README.txt" -Encoding UTF8
+
+          curl.exe -fsSL "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe" -o "$tools\yt-dlp.exe"
+
+          curl.exe -fsSL "https://github.com/yt-dlp/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip" -o ffmpeg.zip
+          7z x ffmpeg.zip -offmpeg_unz | Out-Null
+          $ffBin = Get-ChildItem -Path ffmpeg_unz -Recurse -Filter 'ffmpeg.exe' | Select-Object -First 1
+          $fpBin = Get-ChildItem -Path ffmpeg_unz -Recurse -Filter 'ffprobe.exe' | Select-Object -First 1
+          $ffLic = Get-ChildItem -Path ffmpeg_unz -Recurse -Filter 'LICENSE.txt' | Select-Object -First 1
+          Copy-Item $ffBin.FullName "$tools\ffmpeg.exe" -Force
+          Copy-Item $fpBin.FullName "$tools\ffprobe.exe" -Force
+          if ($ffLic) { Copy-Item $ffLic.FullName "$tools\ffmpeg-LICENSE.txt" -Force }
+
+          curl.exe -fsSL "https://github.com/denoland/deno/releases/latest/download/deno-x86_64-pc-windows-msvc.zip" -o deno.zip
+          7z x deno.zip -o"$tools" | Out-Null
+
+          7z a -tzip YTDownload-Windows-x64.zip "$stage\*" | Out-Null
+          Get-Item YTDownload-Windows-x64.zip | Select-Object Name, Length
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-release
+          path: YTDownload-Windows-x64.zip
+
+  build-macos:
+    name: macOS Universal Build & UI Test
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Compile Universal YTDownload.app, bundle tools & package .dmg / .zip
+        run: |
+          chmod +x macos/build-macos.sh
+          BUNDLE_TOOLS=1 PACKAGE_RELEASE=1 ./macos/build-macos.sh
+
+      - name: Run macOS UI regression suite & render native macOS preview screenshot
+        run: |
+          ./macos/dist/YTDownload.app/Contents/MacOS/YTDownload --ui-test macos-ui-report.json
+          cat macos-ui-report.json
+          ./macos/dist/YTDownload.app/Contents/MacOS/YTDownload --render-preview macos-en.png en "~/Downloads/YTDownload"
+          ls -lh macos-en.png macos/dist/YTDownload-macOS-Universal.dmg macos/dist/YTDownload-macOS-Universal.zip
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-release
+          path: |
+            macos/dist/YTDownload-macOS-Universal.dmg
+            macos/dist/YTDownload-macOS-Universal.zip
+            macos-en.png
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: [build-windows, build-macos]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-release
+          path: release-assets
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: macos-release
+          path: release-assets
+
+      - name: Create or update GitHub Release with Windows & macOS downloads
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG_NAME="${GITHUB_REF_NAME}"
+          if [[ ! "${TAG_NAME}" =~ ^v ]]; then
+            TAG_NAME="v2.4.0"
+          fi
+          NOTES=$(cat <<'EOF'
+          ## YTDownload 2.4 — Clean Video & Playlist Downloader
+
+          **One-click downloads — nothing extra to install (`yt-dlp`, `FFmpeg`, and `Deno` are bundled inside):**
+
+          - **Windows 10 / 11 (64-bit):** Download **`YTDownload-Windows-x64.zip`**, unzip anywhere, and open **`YTDownload.exe`**.
+          - **macOS (Apple Silicon M1–M4 & Intel Universal):** Download **`YTDownload-macOS-Universal.dmg`**, open it, and drag **`YTDownload.app`** to `Applications`.
+            *(First launch on macOS: right-click `YTDownload.app` → **Open**, or run `xattr -cr /Applications/YTDownload.app` once.)*
+          EOF
+          )
+          if gh release view "${TAG_NAME}" >/dev/null 2>&1; then
+            gh release upload "${TAG_NAME}" \
+              release-assets/YTDownload-Windows-x64.zip \
+              release-assets/YTDownload-macOS-Universal.dmg \
+              release-assets/YTDownload-macOS-Universal.zip \
+              --clobber
+          else
+            gh release create "${TAG_NAME}" \
+              release-assets/YTDownload-Windows-x64.zip \
+              release-assets/YTDownload-macOS-Universal.dmg \
+              release-assets/YTDownload-macOS-Universal.zip \
+              --title "YTDownload 2.4 — Windows & macOS" \
+              --notes "${NOTES}"
+          fi

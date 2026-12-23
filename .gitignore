@@ -1,0 +1,21 @@
+# Build outputs & bundled binaries
+windows/*.exe
+windows/*.pdb
+windows/tools/
+windows/logs/
+windows/settings.json
+macos/dist/
+macos/.build/
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+*.log
+*.mp4
+*.mkv
+*.mov
+*.webm
+*.mp3
+*.m4a
+*.flac
+*.wav

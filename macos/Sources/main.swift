@@ -1,0 +1,1230 @@
+import Cocoa
+import Foundation
+
+struct AppSettings: Codable {
+    var folder: String = ToolPaths.defaultDownloadsDir
+    var quality: Int = 1
+    var format: Int = ExportFormat.mp4H264.rawValue
+    var audioFormat: Int = ExportFormat.mp3.rawValue
+    var noAudio: Bool = true
+    var forResolve: Bool = true
+    var customName: String = ""
+    var replaceTitle: Bool = false
+    var language: String = Loc.defaultCode
+    var version: Int = 7
+}
+
+final class LinkRowView: FlippedView {
+    let badge = PillBadgeView()
+    let input = StudioInputBox(frame: .zero)
+    let pasteBtn = StudioButton()
+    let removeBtn = StudioButton()
+    var showIndex = false
+
+    init(initialText: String, onChanged: @escaping () -> Void, onRemove: @escaping () -> Void) {
+        super.init(frame: NSRect(x: 0, y: 0, width: 800, height: 38))
+        badge.font = .boldSystemFont(ofSize: 11)
+        badge.horizontalPadding = 6
+        badge.isHidden = true
+
+        input.text = initialText
+        input.placeholder = Loc.t("links.placeholder")
+        input.onTextChanged = { _ in onChanged() }
+
+        pasteBtn.variant = .secondary
+        pasteBtn.title = Loc.t("btn.paste")
+        pasteBtn.font = .systemFont(ofSize: 12)
+        pasteBtn.onClick = { [weak self] in
+            guard let self = self, self.input.isEditable else { return }
+            if let str = NSPasteboard.general.string(forType: .string) {
+                let clean = str.replacingOccurrences(of: "\r", with: " ").replacingOccurrences(of: "\n", with: " ").trimmingCharacters(in: .whitespaces)
+                if !clean.isEmpty {
+                    self.input.text = self.input.text.isEmpty ? clean : (self.input.text + " " + clean)
+                    onChanged()
+                }
+            }
+        }
+
+        removeBtn.variant = .dangerIcon
+        removeBtn.title = "×"
+        removeBtn.font = .boldSystemFont(ofSize: 15)
+        removeBtn.onClick = onRemove
+
+        addSubview(badge)
+        addSubview(input)
+        addSubview(pasteBtn)
+        addSubview(removeBtn)
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    func applyLanguage() {
+        input.placeholder = Loc.t("links.placeholder")
+        pasteBtn.title = Loc.t("btn.paste")
+        needsLayout = true
+    }
+
+    func updateIndex(_ idx: Int, visible: Bool) {
+        showIndex = visible
+        badge.isHidden = !visible
+        badge.setStyle(text: "\(idx)", fill: Theme.neutralPillBg, border: Theme.neutralPillBorder, textCol: Theme.textSecondary)
+        needsLayout = true
+    }
+
+    func setEditable(_ editable: Bool) {
+        input.isEditable = editable
+        pasteBtn.isEnabled = editable
+        removeBtn.isEnabled = editable
+    }
+
+    override func layout() {
+        super.layout()
+        let h: CGFloat = 36
+        let rmW: CGFloat = 36
+        let pasteW = max(84, pasteBtn.measureWidth(minWidth: 84))
+        var leftX: CGFloat = 0
+        if showIndex {
+            badge.frame = NSRect(x: 0, y: (h - 24) / 2, width: 26, height: 24)
+            leftX = 34
+        }
+        removeBtn.frame = NSRect(x: bounds.width - rmW, y: 0, width: rmW, height: h)
+        pasteBtn.frame = NSRect(x: removeBtn.frame.minX - 6 - pasteW, y: 0, width: pasteW, height: h)
+        input.frame = NSRect(x: leftX, y: 0, width: max(60, pasteBtn.frame.minX - 8 - leftX), height: h)
+    }
+}
+
+final class MainWindowController: NSObject, NSWindowDelegate {
+    let window: NSWindow
+    let root = BackgroundView()
+
+    private let logo = AppLogoView()
+    private let titleLabel = NSTextField(labelWithString: "YTDownload")
+    private let versionPill = PillBadgeView()
+    private let subtitleLabel = NSTextField(labelWithString: "")
+    private let languageBox = StudioSelect()
+
+    private let linksCard = StudioCardView()
+    private let linksTitle = NSTextField(labelWithString: "")
+    private let linksBadge = PillBadgeView()
+    private let rowsHost = FlippedView()
+    private var linkRows: [LinkRowView] = []
+    private let previewStrip = PreviewStripView()
+    private let addLinkBtn = StudioButton()
+    private let splitBtn = StudioButton()
+    private let clearBtn = StudioButton()
+
+    private let settingsCard = StudioCardView()
+    private let qualityTitle = NSTextField(labelWithString: "")
+    private let formatTitle = NSTextField(labelWithString: "")
+    private let qualityBox = StudioSelect()
+    private let formatBox = StudioSelect()
+    private let noAudioPill = StudioCheckPill()
+    private let resolvePill = StudioCheckPill()
+    private let hintLabel = NSTextField(labelWithString: "")
+    private let divider1 = StudioDivider()
+    private let namingTitle = NSTextField(labelWithString: "")
+    private let namingPreviewLabel = NSTextField(labelWithString: "")
+    private let customNameBox = StudioInputBox(frame: .zero)
+    private let replaceTitlePill = StudioCheckPill()
+    private let divider2 = StudioDivider()
+    private let folderTitle = NSTextField(labelWithString: "")
+    private let folderBox = StudioInputBox(frame: .zero)
+    private let browseBtn = StudioButton()
+    private let defaultFolderBtn = StudioButton()
+
+    private let actionCard = StudioCardView()
+    private let statusLabel = NSTextField(labelWithString: "")
+    private let percentLabel = NSTextField(labelWithString: "")
+    private let progressBar = StudioProgressBar()
+    private let downloadBtn = StudioButton()
+    private let cancelBtn = StudioButton()
+    private let openFolderBtn = StudioButton()
+    private let updateBtn = StudioButton()
+
+    private let logCard = StudioCardView()
+    private let logTitle = NSTextField(labelWithString: "")
+    private let copyLogBtn = StudioButton()
+    private let logWell = StudioCardView()
+    private let logScroll = NSScrollView()
+    private let logTextView = NSTextView()
+
+    private let footerLeft = NSTextField(labelWithString: "")
+    private let footerRight = NSTextField(labelWithString: "")
+
+    private let persistSettings: Bool
+    private let settingsURL: URL
+    private var savedVideoFormat: ExportFormat = .mp4H264
+    private var savedAudioFormat: ExportFormat = .mp3
+    private var savedNoAudio = true
+    private var savedForResolve = true
+    private var currentFormatOptions: [ExportFormat] = []
+    private var activePreviews: [LinkPreviewItem] = []
+    private var activeToken: CancellationToken?
+    private var engineUpdate = EngineUpdateInfo()
+    private var checkingUpdate = false
+    private var hasLogActivity = false
+    private var lastSavedFile: String?
+
+    init(persistSettings: Bool = true) {
+        self.persistSettings = persistSettings
+        self.settingsURL = ToolPaths.appSupportDir.appendingPathComponent("settings.json")
+
+        let rect = NSRect(x: 0, y: 0, width: 956, height: 876)
+        window = NSWindow(
+            contentRect: rect,
+            styleMask: [.titled, .closable, .miniaturizable, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+        super.init()
+
+        window.appearance = NSAppearance(named: .darkAqua)
+        window.backgroundColor = Theme.bg
+        window.minSize = NSSize(width: 880, height: 760)
+        window.delegate = self
+        window.center()
+
+        root.frame = rect
+        root.onLayout = { [weak self] in self?.layoutUI() }
+        window.contentView = root
+
+        buildControls()
+        if persistSettings { loadSettings() } else { applySettings(AppSettings()) }
+        refreshLinksSummary()
+    }
+
+    private static func styleSection(_ lbl: NSTextField) {
+        lbl.font = .boldSystemFont(ofSize: 10.8)
+        lbl.textColor = Theme.textMuted
+        lbl.drawsBackground = false
+        lbl.isBezeled = false
+        lbl.isEditable = false
+    }
+
+    private func buildControls() {
+        titleLabel.font = .boldSystemFont(ofSize: 25)
+        titleLabel.textColor = Theme.textPrimary
+
+        versionPill.font = .boldSystemFont(ofSize: 10.5)
+        versionPill.setStyle(text: "v2.4", fill: Theme.softAccentBg, border: Theme.softAccentBorder, textCol: Theme.accent)
+
+        subtitleLabel.font = .systemFont(ofSize: 12.5)
+        subtitleLabel.textColor = Theme.textSecondary
+
+        languageBox.showGlobeIcon = true
+        languageBox.items = Loc.languages.map { $0.nativeName }
+        languageBox.selectedIndex = 0
+        languageBox.onSelect = { [weak self] idx in
+            guard let self = self else { return }
+            self.setLanguageByCode(Loc.languages[idx].code, save: self.persistSettings)
+        }
+
+        for v in [logo, titleLabel, versionPill, subtitleLabel, languageBox] { root.addSubview(v) }
+
+        // Links card
+        Self.styleSection(linksTitle)
+        addLinkBtn.variant = .softAccent
+        addLinkBtn.font = .boldSystemFont(ofSize: 12)
+        addLinkBtn.onClick = { [weak self] in _ = self?.addLinkRow("", focus: true) }
+
+        splitBtn.variant = .secondary
+        splitBtn.font = .systemFont(ofSize: 12)
+        splitBtn.onClick = { [weak self] in self?.splitLinksAcrossRows() }
+
+        clearBtn.variant = .ghost
+        clearBtn.font = .systemFont(ofSize: 12)
+        clearBtn.onClick = { [weak self] in self?.clearAllLinks() }
+
+        for v in [linksTitle, linksBadge, rowsHost, previewStrip, addLinkBtn, splitBtn, clearBtn] { linksCard.addSubview(v) }
+        root.addSubview(linksCard)
+        _ = addLinkRow("", focus: false)
+
+        // Settings card
+        for s in [qualityTitle, formatTitle, namingTitle, folderTitle] { Self.styleSection(s) }
+        hintLabel.font = .systemFont(ofSize: 11.4)
+        hintLabel.textColor = Theme.textSecondary
+        hintLabel.lineBreakMode = .byTruncatingTail
+
+        namingPreviewLabel.font = .systemFont(ofSize: 11.2)
+        namingPreviewLabel.textColor = Theme.textMuted
+        namingPreviewLabel.alignment = .right
+        namingPreviewLabel.lineBreakMode = .byTruncatingMiddle
+
+        qualityBox.onSelect = { [weak self] _ in
+            guard let self = self else { return }
+            self.rebuildFormatDropdown()
+            self.syncToggles()
+            self.updateHint()
+            self.updateNamingPreview()
+            self.updatePreviewContext()
+            if self.persistSettings { self.saveSettings() }
+        }
+
+        formatBox.onSelect = { [weak self] idx in
+            guard let self = self, idx >= 0 && idx < self.currentFormatOptions.count else { return }
+            let picked = self.currentFormatOptions[idx]
+            if self.qualityBox.selectedIndex == 4 { self.savedAudioFormat = picked }
+            else { self.savedVideoFormat = picked }
+            self.syncToggles()
+            self.updateHint()
+            self.updateNamingPreview()
+            self.updatePreviewContext()
+            if self.persistSettings { self.saveSettings() }
+        }
+
+        noAudioPill.isChecked = true
+        noAudioPill.onToggle = { [weak self] checked in
+            guard let self = self else { return }
+            if !self.selectedFormat.isAudio { self.savedNoAudio = checked }
+            self.updateHint()
+            if self.persistSettings { self.saveSettings() }
+        }
+
+        resolvePill.isChecked = true
+        resolvePill.onToggle = { [weak self] checked in
+            guard let self = self else { return }
+            self.savedForResolve = checked
+            self.rebuildFormatDropdown()
+            self.updateHint()
+            self.updateNamingPreview()
+            self.layoutUI()
+            if self.persistSettings { self.saveSettings() }
+        }
+
+        customNameBox.text = ""
+        customNameBox.onTextChanged = { [weak self] _ in
+            guard let self = self else { return }
+            self.updateNamingPreview()
+            if self.persistSettings { self.saveSettings() }
+        }
+
+        replaceTitlePill.isChecked = false
+        replaceTitlePill.onToggle = { [weak self] _ in
+            guard let self = self else { return }
+            self.updateNamingPreview()
+            if self.persistSettings { self.saveSettings() }
+        }
+
+        folderBox.text = ToolPaths.defaultDownloadsDir
+        folderBox.onTextChanged = { [weak self] _ in
+            if let self = self, self.persistSettings { self.saveSettings() }
+        }
+
+        browseBtn.variant = .highContrastAccent
+        browseBtn.cornerRadius = 9
+        browseBtn.drawFolderIcon = true
+        browseBtn.font = .boldSystemFont(ofSize: 12.5)
+        browseBtn.onClick = { [weak self] in self?.chooseFolder() }
+
+        defaultFolderBtn.variant = .highContrastNeutral
+        defaultFolderBtn.cornerRadius = 9
+        defaultFolderBtn.font = .boldSystemFont(ofSize: 12.5)
+        defaultFolderBtn.onClick = { [weak self] in
+            guard let self = self else { return }
+            self.folderBox.text = ToolPaths.defaultDownloadsDir
+            if self.persistSettings { self.saveSettings() }
+        }
+
+        for v in [qualityTitle, formatTitle, qualityBox, formatBox, noAudioPill, resolvePill, hintLabel,
+                  divider1, namingTitle, namingPreviewLabel, customNameBox, replaceTitlePill,
+                  divider2, folderTitle, folderBox, browseBtn, defaultFolderBtn] {
+            settingsCard.addSubview(v)
+        }
+        root.addSubview(settingsCard)
+
+        // Action card
+        statusLabel.font = .boldSystemFont(ofSize: 12.5)
+        statusLabel.textColor = Theme.accent
+        percentLabel.font = .boldSystemFont(ofSize: 12)
+        percentLabel.textColor = Theme.textMuted
+        percentLabel.alignment = .right
+
+        downloadBtn.variant = .primary
+        downloadBtn.cornerRadius = 9
+        downloadBtn.drawDownloadIcon = true
+        downloadBtn.font = .boldSystemFont(ofSize: 12.8)
+        downloadBtn.onClick = { [weak self] in self?.startDownload() }
+
+        cancelBtn.variant = .secondary
+        cancelBtn.cornerRadius = 9
+        cancelBtn.isEnabled = false
+        cancelBtn.onClick = { [weak self] in self?.cancelWork() }
+
+        openFolderBtn.variant = .secondary
+        openFolderBtn.cornerRadius = 9
+        openFolderBtn.onClick = { [weak self] in self?.openFolder() }
+
+        updateBtn.variant = .secondary
+        updateBtn.cornerRadius = 9
+        updateBtn.drawCheckWhenMuted = true
+        updateBtn.onClick = { [weak self] in self?.runEngineUpdate() }
+
+        for v in [statusLabel, percentLabel, progressBar, downloadBtn, cancelBtn, openFolderBtn, updateBtn] {
+            actionCard.addSubview(v)
+        }
+        root.addSubview(actionCard)
+
+        // Log card
+        Self.styleSection(logTitle)
+        copyLogBtn.variant = .ghost
+        copyLogBtn.font = .systemFont(ofSize: 11.5)
+        copyLogBtn.onClick = { [weak self] in
+            guard let self = self else { return }
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(self.logTextView.string, forType: .string)
+            self.copyLogBtn.title = Loc.t("btn.copied")
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.3) {
+                self.copyLogBtn.title = Loc.t("btn.copy_log")
+            }
+        }
+
+        logWell.cornerRadius = 8
+        logWell.fillColor = Theme.inputBg
+        logWell.borderColor = Theme.divider
+
+        logScroll.drawsBackground = false
+        logScroll.hasVerticalScroller = true
+        logScroll.borderType = .noBorder
+        logTextView.isEditable = false
+        logTextView.drawsBackground = false
+        logTextView.font = NSFont.monospacedSystemFont(ofSize: 11.8, weight: .regular)
+        logTextView.textColor = Theme.textSecondary
+        logTextView.isVerticallyResizable = true
+        logTextView.isHorizontallyResizable = false
+        logTextView.autoresizingMask = [.width]
+        logScroll.documentView = logTextView
+        logWell.addSubview(logScroll)
+
+        for v in [logTitle, copyLogBtn, logWell] { logCard.addSubview(v) }
+        root.addSubview(logCard)
+
+        // Footer
+        for f in [footerLeft, footerRight] {
+            f.font = .systemFont(ofSize: 10.8)
+            f.textColor = Theme.textMuted
+            root.addSubview(f)
+        }
+        footerRight.alignment = .right
+    }
+
+    var selectedFormat: ExportFormat {
+        let idx = formatBox.selectedIndex
+        return (idx >= 0 && idx < currentFormatOptions.count) ? currentFormatOptions[idx] : .mp4H264
+    }
+
+    func setLanguageByCode(_ code: String, save: Bool) {
+        Loc.setLanguage(code)
+        languageBox.selectedIndex = Loc.languageIndex(Loc.currentCode)
+        let curQ = max(0, min(4, qualityBox.selectedIndex))
+        qualityBox.items = [Loc.t("q.best"), Loc.t("q.1080"), Loc.t("q.720"), Loc.t("q.480"), Loc.t("q.audio")]
+        qualityBox.selectedIndex = curQ
+        rebuildFormatDropdown()
+        applyLocalizedText()
+        refreshLinksSummary()
+        layoutUI()
+        if save { saveSettings() }
+    }
+
+    private func rebuildFormatDropdown() {
+        let audioOnly = (qualityBox.selectedIndex == 4)
+        if audioOnly {
+            currentFormatOptions = [.mp3, .m4a, .flac, .wav]
+        } else if savedForResolve {
+            currentFormatOptions = [.mp4H264, .mp4Hevc, .movProRes, .movDnxhr, .mp3, .m4a, .flac, .wav]
+        } else {
+            currentFormatOptions = [.mp4H264, .mp4Hevc, .mkvCopy, .movProRes, .movDnxhr, .webmVp9, .mp3, .m4a, .flac, .wav]
+        }
+        formatBox.items = currentFormatOptions.map { $0.localizedTitle }
+        let desired = audioOnly ? savedAudioFormat : savedVideoFormat
+        if let found = currentFormatOptions.firstIndex(of: desired) {
+            formatBox.selectedIndex = found
+        } else {
+            formatBox.selectedIndex = 0
+            if audioOnly { savedAudioFormat = currentFormatOptions[0] }
+            else { savedVideoFormat = currentFormatOptions[0] }
+        }
+    }
+
+    private func syncToggles() {
+        let isAud = selectedFormat.isAudio
+        noAudioPill.isEnabled = (activeToken == nil) && !isAud
+        noAudioPill.isChecked = !isAud && savedNoAudio
+        resolvePill.isEnabled = (activeToken == nil)
+        resolvePill.isChecked = savedForResolve
+    }
+
+    private func applyLocalizedText() {
+        window.title = Loc.t("window.title")
+        subtitleLabel.stringValue = Loc.t("header.subtitle")
+        linksTitle.stringValue = Loc.t("section.links")
+        qualityTitle.stringValue = Loc.t("section.quality")
+        formatTitle.stringValue = Loc.t("section.format")
+        namingTitle.stringValue = Loc.t("section.naming")
+        folderTitle.stringValue = Loc.t("section.folder")
+        logTitle.stringValue = Loc.t("section.log")
+
+        noAudioPill.title = Loc.t("chk.no_audio")
+        noAudioPill.toolTip = Loc.t("tip.no_audio")
+        resolvePill.title = Loc.t("chk.resolve")
+        resolvePill.toolTip = Loc.t("tip.resolve")
+        replaceTitlePill.title = Loc.t("chk.replace_title")
+        replaceTitlePill.toolTip = Loc.t("tip.replace_title")
+
+        addLinkBtn.title = Loc.t("btn.add_link")
+        splitBtn.title = Loc.t("btn.split")
+        clearBtn.title = Loc.t("btn.clear")
+        browseBtn.title = Loc.t("btn.browse")
+        defaultFolderBtn.title = Loc.t("btn.default")
+        downloadBtn.title = Loc.t("btn.download")
+        cancelBtn.title = Loc.t("btn.cancel")
+        openFolderBtn.title = Loc.t("btn.open_folder")
+        copyLogBtn.title = Loc.t("btn.copy_log")
+        refreshUpdateButton()
+
+        for r in linkRows { r.applyLanguage() }
+        if !hasLogActivity {
+            logTextView.string = Loc.t("log.welcome")
+            statusLabel.stringValue = Loc.t("status.ready")
+            statusLabel.textColor = Theme.accent
+            percentLabel.stringValue = ""
+        }
+        footerLeft.stringValue = Loc.t("footer.left")
+        footerRight.stringValue = Loc.t("footer.right")
+        syncToggles()
+        updateHint()
+        updateNamingPreview()
+        updatePreviewContext()
+    }
+
+    private func refreshUpdateButton() {
+        updateBtn.title = Loc.t("btn.update")
+        if checkingUpdate {
+            updateBtn.variant = .secondary
+            updateBtn.visualMuted = true
+            updateBtn.toolTip = Loc.t("tip.update_checking")
+        } else if engineUpdate.state == .upToDate {
+            updateBtn.variant = .secondary
+            updateBtn.visualMuted = true
+            updateBtn.toolTip = engineUpdate.localVersion.isEmpty
+                ? Loc.t("tip.update_uptodate_short")
+                : Loc.f("tip.update_uptodate", engineUpdate.localVersion)
+        } else if engineUpdate.state == .updateAvailable {
+            updateBtn.variant = .softAccent
+            updateBtn.visualMuted = false
+            updateBtn.toolTip = Loc.f("tip.update_available", engineUpdate.localVersion, engineUpdate.remoteVersion)
+        } else {
+            updateBtn.variant = .secondary
+            updateBtn.visualMuted = false
+            updateBtn.toolTip = Loc.t("tip.update_manual")
+        }
+    }
+
+    func beginBackgroundUpdateCheck() {
+        guard !checkingUpdate else { return }
+        checkingUpdate = true
+        refreshUpdateButton()
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let info = DownloadEngine(log: { _ in }, progress: { _, _ in }).checkUpdateStatus(token: CancellationToken())
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                self.checkingUpdate = false
+                self.engineUpdate = info
+                self.refreshUpdateButton()
+                self.layoutUI()
+            }
+        }
+    }
+
+    private func updateHint() {
+        let fmt = selectedFormat
+        switch fmt {
+        case .mp3: hintLabel.stringValue = Loc.t("hint.mp3"); return
+        case .m4a: hintLabel.stringValue = Loc.t("hint.m4a"); return
+        case .flac: hintLabel.stringValue = Loc.t("hint.flac"); return
+        case .wav: hintLabel.stringValue = Loc.t("hint.wav"); return
+        default: break
+        }
+        let sound: String
+        if savedNoAudio { sound = Loc.t("sound.none") }
+        else if fmt == .mkvCopy { sound = Loc.t("sound.orig") }
+        else if fmt == .webmVp9 { sound = Loc.t("sound.opus") }
+        else if fmt.isMov { sound = Loc.t("sound.pcm") }
+        else { sound = Loc.t("sound.aac") }
+
+        var desc: String
+        switch fmt {
+        case .mp4Hevc: desc = Loc.f("hint.mp4_hevc", sound)
+        case .mkvCopy: desc = Loc.f("hint.mkv_copy", sound)
+        case .movProRes: desc = Loc.f("hint.mov_prores", sound)
+        case .movDnxhr: desc = Loc.f("hint.mov_dnxhr", sound)
+        case .webmVp9: desc = Loc.f("hint.webm_vp9", sound)
+        default: desc = Loc.f("hint.mp4_h264", sound)
+        }
+        if savedForResolve { desc = "DaVinci Resolve CFR · " + desc }
+        hintLabel.stringValue = desc
+    }
+
+    private func updateNamingPreview() {
+        let ext = selectedFormat.fileExtension
+        let tag = DownloadEngine.safeCustomTag(customNameBox.text)
+        customNameBox.placeholder = replaceTitlePill.isChecked ? Loc.t("naming.placeholder_replace") : Loc.t("naming.placeholder")
+        if replaceTitlePill.isChecked {
+            let baseName = tag.isEmpty ? "video" : tag
+            namingPreviewLabel.stringValue = Loc.f("naming.preview_replace", baseName, ext)
+            namingPreviewLabel.textColor = Theme.accent
+        } else if !tag.isEmpty {
+            namingPreviewLabel.stringValue = Loc.f("naming.preview_append", tag, ext)
+            namingPreviewLabel.textColor = Theme.textSecondary
+        } else {
+            namingPreviewLabel.stringValue = Loc.f("naming.preview_original", ext)
+            namingPreviewLabel.textColor = Theme.textMuted
+        }
+    }
+
+    private func updatePreviewContext() {
+        let q = max(0, min(4, qualityBox.selectedIndex))
+        let cap = [0, 1080, 720, 480, 0][q]
+        let isAud = (q == 4) || selectedFormat.isAudio
+        previewStrip.setQualityContext(heightCap: cap, audioMode: isAud)
+    }
+
+    @discardableResult
+    func addLinkRow(_ text: String, focus: Bool) -> LinkRowView {
+        var rowRef: LinkRowView!
+        let row = LinkRowView(initialText: text, onChanged: { [weak self] in
+            self?.refreshLinksSummary()
+        }, onRemove: { [weak self] in
+            guard let self = self, let r = rowRef else { return }
+            self.removeOrClearRow(r)
+        })
+        rowRef = row
+        linkRows.append(row)
+        rowsHost.addSubview(row)
+        refreshLinksSummary()
+        layoutUI()
+        if focus { window.makeFirstResponder(row.input.textField) }
+        return row
+    }
+
+    private func removeOrClearRow(_ row: LinkRowView) {
+        guard activeToken == nil else { return }
+        if linkRows.count <= 1 {
+            row.input.text = ""
+            refreshLinksSummary()
+            return
+        }
+        if let idx = linkRows.firstIndex(where: { $0 === row }) {
+            linkRows.remove(at: idx)
+            row.removeFromSuperview()
+            refreshLinksSummary()
+            layoutUI()
+        }
+    }
+
+    func clearAllLinks() {
+        guard activeToken == nil else { return }
+        while linkRows.count > 1 {
+            let last = linkRows.removeLast()
+            last.removeFromSuperview()
+        }
+        linkRows.first?.input.text = ""
+        refreshLinksSummary()
+        layoutUI()
+    }
+
+    func splitLinksAcrossRows() {
+        guard activeToken == nil else { return }
+        let extracted = URLParser.extractUrls(linkRows.map { $0.input.text })
+        guard !extracted.urls.isEmpty else { return }
+        while linkRows.count > 1 {
+            let last = linkRows.removeLast()
+            last.removeFromSuperview()
+        }
+        linkRows[0].input.text = extracted.urls[0]
+        for u in extracted.urls.dropFirst() {
+            _ = addLinkRow(u, focus: false)
+        }
+        refreshLinksSummary()
+        layoutUI()
+    }
+
+    func refreshLinksSummary() {
+        let texts = linkRows.map { $0.input.text }
+        let hasAny = texts.contains { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        let extracted = URLParser.extractUrls(texts)
+
+        if !hasAny {
+            linksBadge.setStyle(text: Loc.t("links.empty_badge"), fill: Theme.neutralPillBg, border: Theme.neutralPillBorder, textCol: Theme.textMuted)
+        } else if extracted.urls.isEmpty {
+            linksBadge.setStyle(text: Loc.t("links.none_badge"), fill: Theme.warnBg, border: Theme.warnBorder, textCol: Theme.warnText)
+        } else {
+            var label = Loc.linkCountLabel(extracted.urls.count)
+            if extracted.playlistCount == 1 { label += Loc.t("links.playlist_one_suffix") }
+            else if extracted.playlistCount > 1 { label += Loc.f("links.playlists_suffix", extracted.playlistCount) }
+            if extracted.duplicatesSkipped > 0 { label += Loc.f("links.dups_suffix", extracted.duplicatesSkipped) }
+            linksBadge.setStyle(text: label, fill: Theme.successBg, border: Theme.successBorder, textCol: Theme.successText)
+        }
+
+        let hadPreviews = !activePreviews.isEmpty
+        activePreviews = extracted.urls.map { PreviewService.placeholder(for: $0) }
+        previewStrip.setItems(activePreviews)
+        previewStrip.isHidden = activePreviews.isEmpty
+        if hadPreviews != !activePreviews.isEmpty { layoutUI() }
+
+        if activePreviews.contains(where: { !$0.loaded }) {
+            PreviewService.fetchBatch(extracted.urls) { [weak self] in
+                self?.previewStrip.needsDisplay = true
+            }
+        }
+
+        if activeToken == nil {
+            let canSplit = texts.contains { URLParser.extractUrls($0).urls.count > 1 }
+            splitBtn.isEnabled = canSplit
+            clearBtn.isEnabled = hasAny || linkRows.count > 1
+        }
+        needsHeaderBadgeLayout()
+    }
+
+    private func needsHeaderBadgeLayout() {
+        let inW = linksCard.bounds.width - 36
+        if inW > 100 {
+            linksBadge.frame = NSRect(x: 18 + inW - linksBadge.frame.width, y: 12, width: linksBadge.frame.width, height: 24)
+        }
+    }
+
+    func layoutUI() {
+        let W = root.bounds.width
+        let H = root.bounds.height
+        let padX: CGFloat = 24
+        let cardW = max(400, W - padX * 2)
+
+        // Header
+        var curY: CGFloat = 14
+        logo.frame = NSRect(x: padX, y: curY + 6, width: 46, height: 46)
+        titleLabel.sizeToFit()
+        titleLabel.frame.origin = NSPoint(x: padX + 58, y: curY + 3)
+        versionPill.frame = NSRect(x: titleLabel.frame.maxX + 8, y: curY + 9, width: versionPill.frame.width, height: 21)
+        subtitleLabel.sizeToFit()
+        subtitleLabel.frame.origin = NSPoint(x: padX + 60, y: curY + 36)
+        languageBox.frame = NSRect(x: W - padX - 178, y: curY + 11, width: 178, height: 38)
+        curY += 68
+
+        // Links card
+        let showIdx = linkRows.count > 1
+        for (i, r) in linkRows.enumerated() { r.updateIndex(i + 1, visible: showIdx) }
+        let hasPrev = !activePreviews.isEmpty
+        let visRows = min(linkRows.count, hasPrev ? 2 : 3)
+        let rowsH = CGFloat(max(1, visRows)) * 44
+        let prevH: CGFloat = hasPrev ? 68 : 0
+        let linksCardH: CGFloat = 94 + rowsH + prevH
+        linksCard.frame = NSRect(x: padX, y: curY, width: cardW, height: linksCardH)
+
+        let inW = cardW - 36
+        linksTitle.frame = NSRect(x: 18, y: 15, width: 320, height: 18)
+        linksBadge.frame = NSRect(x: 18 + inW - linksBadge.frame.width, y: 12, width: linksBadge.frame.width, height: 24)
+
+        rowsHost.frame = NSRect(x: 18, y: 44, width: inW, height: rowsH)
+        for (i, r) in linkRows.prefix(visRows).enumerated() {
+            r.isHidden = false
+            r.frame = NSRect(x: 0, y: CGFloat(i) * 44, width: inW, height: 38)
+            r.layout()
+        }
+        for r in linkRows.dropFirst(visRows) { r.isHidden = true }
+
+        var barY = 44 + rowsH
+        if hasPrev {
+            previewStrip.frame = NSRect(x: 18, y: barY + 2, width: inW, height: 64)
+            barY += prevH
+        }
+        let addW = addLinkBtn.measureWidth(minWidth: 138)
+        let splitW = splitBtn.measureWidth(minWidth: 112)
+        let clearW = clearBtn.measureWidth(minWidth: 80)
+        addLinkBtn.frame = NSRect(x: 18, y: barY + 4, width: addW, height: 30)
+        splitBtn.frame = NSRect(x: addLinkBtn.frame.maxX + 10, y: barY + 4, width: splitW, height: 30)
+        clearBtn.frame = NSRect(x: 18 + inW - clearW, y: barY + 4, width: clearW, height: 30)
+        curY += linksCardH + 8
+
+        // Settings card
+        let settingsH: CGFloat = 256
+        settingsCard.frame = NSRect(x: padX, y: curY, width: cardW, height: settingsH)
+
+        noAudioPill.resizeToFit()
+        resolvePill.resizeToFit()
+        let togglesW = noAudioPill.frame.width + 8 + resolvePill.frame.width
+        let selectsTotalW = max(260, inW - togglesW - 10)
+        let qW = floor(selectsTotalW * 0.43)
+        let fW = selectsTotalW - qW - 12
+
+        qualityTitle.frame = NSRect(x: 18, y: 12, width: qW, height: 16)
+        formatTitle.frame = NSRect(x: 18 + qW + 12, y: 12, width: fW, height: 16)
+        qualityBox.frame = NSRect(x: 18, y: 31, width: qW, height: 36)
+        formatBox.frame = NSRect(x: 18 + qW + 12, y: 31, width: fW, height: 36)
+        noAudioPill.frame = NSRect(x: formatBox.frame.maxX + 10, y: 31, width: noAudioPill.frame.width, height: 36)
+        resolvePill.frame = NSRect(x: noAudioPill.frame.maxX + 8, y: 31, width: resolvePill.frame.width, height: 36)
+
+        hintLabel.frame = NSRect(x: 18, y: 72, width: inW, height: 18)
+        divider1.frame = NSRect(x: 18, y: 94, width: inW, height: 10)
+
+        namingTitle.sizeToFit()
+        namingTitle.frame = NSRect(x: 18, y: 108, width: namingTitle.frame.width + 8, height: 16)
+        namingPreviewLabel.frame = NSRect(x: namingTitle.frame.maxX + 12, y: 108, width: max(100, 18 + inW - namingTitle.frame.maxX - 12), height: 16)
+
+        replaceTitlePill.resizeToFit()
+        replaceTitlePill.frame = NSRect(x: 18 + inW - replaceTitlePill.frame.width, y: 127, width: replaceTitlePill.frame.width, height: 34)
+        customNameBox.frame = NSRect(x: 18, y: 127, width: max(120, replaceTitlePill.frame.minX - 10 - 18), height: 34)
+
+        divider2.frame = NSRect(x: 18, y: 167, width: inW, height: 10)
+
+        folderTitle.frame = NSRect(x: 18, y: 181, width: 260, height: 16)
+        let defW = defaultFolderBtn.measureWidth(minWidth: 124)
+        let brwW = browseBtn.measureWidth(minWidth: 142)
+        defaultFolderBtn.frame = NSRect(x: 18 + inW - defW, y: 201, width: defW, height: 40)
+        browseBtn.frame = NSRect(x: defaultFolderBtn.frame.minX - 8 - brwW, y: 201, width: brwW, height: 40)
+        folderBox.frame = NSRect(x: 18, y: 201, width: max(140, browseBtn.frame.minX - 10 - 18), height: 40)
+        curY += settingsH + 8
+
+        // Action card
+        let actionH: CGFloat = 108
+        actionCard.frame = NSRect(x: padX, y: curY, width: cardW, height: actionH)
+        statusLabel.frame = NSRect(x: 18, y: 12, width: inW - 72, height: 18)
+        percentLabel.frame = NSRect(x: 18 + inW - 68, y: 12, width: 68, height: 18)
+        progressBar.frame = NSRect(x: 18, y: 34, width: inW, height: 14)
+
+        let dlW = downloadBtn.measureWidth(minWidth: 174)
+        let cnW = cancelBtn.measureWidth(minWidth: 100)
+        let opW = openFolderBtn.measureWidth(minWidth: 132)
+        let upW = updateBtn.measureWidth(minWidth: 152)
+        downloadBtn.frame = NSRect(x: 18, y: 56, width: dlW, height: 38)
+        cancelBtn.frame = NSRect(x: downloadBtn.frame.maxX + 10, y: 56, width: cnW, height: 38)
+        openFolderBtn.frame = NSRect(x: cancelBtn.frame.maxX + 10, y: 56, width: opW, height: 38)
+        updateBtn.frame = NSRect(x: 18 + inW - upW, y: 56, width: upW, height: 38)
+        curY += actionH + 8
+
+        // Log card + Footer
+        let footerH: CGFloat = 24
+        let logH = max(110, H - curY - footerH - 12)
+        logCard.frame = NSRect(x: padX, y: curY, width: cardW, height: logH)
+        logTitle.frame = NSRect(x: 18, y: 12, width: 260, height: 18)
+        let cpW = copyLogBtn.measureWidth(minWidth: 96)
+        copyLogBtn.frame = NSRect(x: 18 + inW - cpW, y: 9, width: cpW, height: 24)
+        logWell.frame = NSRect(x: 18, y: 36, width: inW, height: max(54, logH - 48))
+        logScroll.frame = NSRect(x: 10, y: 8, width: max(40, logWell.bounds.width - 18), height: max(30, logWell.bounds.height - 16))
+        curY += logH + 4
+
+        footerLeft.frame = NSRect(x: padX + 2, y: curY, width: cardW * 0.56, height: 18)
+        footerRight.frame = NSRect(x: padX + cardW * 0.56, y: curY, width: cardW * 0.44 - 2, height: 18)
+    }
+
+    private func chooseFolder() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.canCreateDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.message = Loc.t("folder.dialog")
+        if FileManager.default.fileExists(atPath: folderBox.text) {
+            panel.directoryURL = URL(fileURLWithPath: folderBox.text)
+        }
+        if panel.runModal() == .OK, let picked = panel.url?.path {
+            folderBox.text = picked
+            if persistSettings { saveSettings() }
+        }
+    }
+
+    private func openFolder() {
+        if let f = lastSavedFile, FileManager.default.fileExists(atPath: f) {
+            NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: f)])
+            return
+        }
+        let dir = folderBox.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? ToolPaths.defaultDownloadsDir : folderBox.text
+        try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        NSWorkspace.shared.open(URL(fileURLWithPath: dir))
+    }
+
+    private func appendLog(_ text: String) {
+        if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self else { return }
+            if !self.hasLogActivity {
+                self.hasLogActivity = true
+                self.logTextView.string = ""
+            }
+            self.logTextView.string += text + "\n"
+            self.logTextView.scrollToEndOfDocument(nil)
+        }
+    }
+
+    private func setWorking(_ working: Bool) {
+        downloadBtn.isEnabled = !working
+        updateBtn.isEnabled = !working
+        qualityBox.isEnabled = !working
+        formatBox.isEnabled = !working
+        languageBox.isEnabled = !working
+        replaceTitlePill.isEnabled = !working
+        customNameBox.isEditable = !working
+        folderBox.isEditable = !working
+        browseBtn.isEnabled = !working
+        defaultFolderBtn.isEnabled = !working
+        addLinkBtn.isEnabled = !working
+        for r in linkRows { r.setEditable(!working) }
+        cancelBtn.isEnabled = working
+        syncToggles()
+        if !working { refreshLinksSummary() }
+    }
+
+    private func startDownload() {
+        guard activeToken == nil else { return }
+        let extracted = URLParser.extractUrls(linkRows.map { $0.input.text })
+        if extracted.urls.isEmpty {
+            let alert = NSAlert()
+            alert.alertStyle = .warning
+            alert.messageText = "YTDownload"
+            alert.informativeText = Loc.t("err.need_url")
+            alert.runModal()
+            return
+        }
+
+        let fmt = selectedFormat
+        let q = max(0, min(4, qualityBox.selectedIndex))
+        let folder = folderBox.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? ToolPaths.defaultDownloadsDir
+            : (folderBox.text as NSString).expandingTildeInPath
+        folderBox.text = folder
+        if persistSettings { saveSettings() }
+
+        let req = DownloadRequest(
+            urls: extracted.urls,
+            folder: folder,
+            height: [0, 1080, 720, 480, 0][q],
+            format: fmt,
+            noAudio: !fmt.isAudio && savedNoAudio,
+            forResolve: savedForResolve,
+            customName: customNameBox.text,
+            replaceTitle: replaceTitlePill.isChecked
+        )
+
+        let token = CancellationToken()
+        activeToken = token
+        hasLogActivity = true
+        logTextView.string = ""
+        progressBar.barStart = Theme.primaryTop
+        progressBar.barEnd = Theme.accent
+        progressBar.value = 0
+        progressBar.isIndeterminate = true
+        statusLabel.textColor = Theme.accent
+        percentLabel.stringValue = "…"
+        setWorking(true)
+
+        let df = DateFormatter()
+        df.dateFormat = "yyyy-MM-dd HH:mm:ss"
+        appendLog(Loc.f("log.start", df.string(from: Date())))
+
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            guard let self = self else { return }
+            let engine = DownloadEngine(log: { [weak self] in self?.appendLog($0) }, progress: { [weak self] msg, pct in
+                DispatchQueue.main.async {
+                    guard let self = self else { return }
+                    self.statusLabel.stringValue = msg
+                    if pct >= 0 {
+                        self.progressBar.isIndeterminate = false
+                        self.progressBar.value = pct
+                        self.percentLabel.stringValue = "\(pct)%"
+                    } else {
+                        self.progressBar.isIndeterminate = true
+                        self.percentLabel.stringValue = "…"
+                    }
+                }
+            })
+            do {
+                let res = try engine.download(req, token: token)
+                DispatchQueue.main.async {
+                    self.lastSavedFile = res.lastFile
+                    self.progressBar.isIndeterminate = false
+                    self.progressBar.barStart = Theme.rgb(16, 185, 129)
+                    self.progressBar.barEnd = Theme.successText
+                    self.progressBar.value = 100
+                    self.statusLabel.textColor = Theme.successText
+                    self.percentLabel.stringValue = "100%"
+                    self.percentLabel.textColor = Theme.successText
+                    self.activeToken = nil
+                    self.setWorking(false)
+                }
+            } catch is CancellationError {
+                DispatchQueue.main.async {
+                    self.progressBar.isIndeterminate = false
+                    self.progressBar.value = 0
+                    self.statusLabel.stringValue = Loc.t("status.cancelled")
+                    self.statusLabel.textColor = Theme.textSecondary
+                    self.percentLabel.stringValue = ""
+                    self.appendLog(Loc.t("log.cancelled"))
+                    self.activeToken = nil
+                    self.setWorking(false)
+                }
+            } catch {
+                DispatchQueue.main.async {
+                    self.progressBar.isIndeterminate = false
+                    self.progressBar.barStart = Theme.dangerText
+                    self.progressBar.barEnd = Theme.dangerText
+                    self.statusLabel.stringValue = Loc.t("status.error")
+                    self.statusLabel.textColor = Theme.dangerText
+                    self.percentLabel.stringValue = ""
+                    self.appendLog(Loc.t("log.error_prefix") + error.localizedDescription)
+                    self.activeToken = nil
+                    self.setWorking(false)
+                }
+            }
+        }
+    }
+
+    private func runEngineUpdate() {
+        guard activeToken == nil && !updateBtn.visualMuted else { return }
+        let token = CancellationToken()
+        activeToken = token
+        setWorking(true)
+        progressBar.isIndeterminate = true
+        statusLabel.stringValue = Loc.t("eng.updating")
+
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            guard let self = self else { return }
+            let engine = DownloadEngine(log: { [weak self] in self?.appendLog($0) }, progress: { _, _ in })
+            do {
+                try engine.updateEngine(token: token)
+                let info = engine.checkUpdateStatus(token: CancellationToken())
+                DispatchQueue.main.async {
+                    self.engineUpdate = EngineUpdateInfo(state: .upToDate, localVersion: info.localVersion, remoteVersion: info.localVersion)
+                    self.progressBar.isIndeterminate = false
+                    self.progressBar.value = 100
+                    self.statusLabel.stringValue = Loc.t("eng.updated")
+                    self.statusLabel.textColor = Theme.successText
+                    self.appendLog(Loc.t("log.update_done"))
+                    self.activeToken = nil
+                    self.setWorking(false)
+                    self.refreshUpdateButton()
+                    self.layoutUI()
+                }
+            } catch {
+                DispatchQueue.main.async {
+                    self.progressBar.isIndeterminate = false
+                    self.statusLabel.stringValue = Loc.t("status.error")
+                    self.statusLabel.textColor = Theme.dangerText
+                    self.appendLog(Loc.t("log.error_prefix") + error.localizedDescription)
+                    self.activeToken = nil
+                    self.setWorking(false)
+                }
+            }
+        }
+    }
+
+    private func cancelWork() {
+        guard let t = activeToken else { return }
+        cancelBtn.isEnabled = false
+        statusLabel.stringValue = Loc.t("status.cancelling")
+        t.cancel()
+    }
+
+    private func currentSettings() -> AppSettings {
+        AppSettings(
+            folder: folderBox.text,
+            quality: qualityBox.selectedIndex,
+            format: savedVideoFormat.rawValue,
+            audioFormat: savedAudioFormat.rawValue,
+            noAudio: savedNoAudio,
+            forResolve: savedForResolve,
+            customName: customNameBox.text,
+            replaceTitle: replaceTitlePill.isChecked,
+            language: Loc.currentCode,
+            version: 7
+        )
+    }
+
+    private func saveSettings() {
+        if let data = try? JSONEncoder().encode(currentSettings()) {
+            try? data.write(to: settingsURL, options: .atomic)
+        }
+    }
+
+    private func loadSettings() {
+        guard let data = try? Data(contentsOf: settingsURL),
+              let decoded = try? JSONDecoder().decode(AppSettings.self, from: data) else {
+            applySettings(AppSettings())
+            return
+        }
+        applySettings(decoded)
+    }
+
+    func applySettings(_ s: AppSettings) {
+        folderBox.text = s.folder.isEmpty ? ToolPaths.defaultDownloadsDir : s.folder
+        savedVideoFormat = ExportFormat(rawValue: s.format) ?? .mp4H264
+        savedAudioFormat = ExportFormat(rawValue: s.audioFormat) ?? .mp3
+        savedNoAudio = s.noAudio
+        savedForResolve = s.forResolve
+        customNameBox.text = (s.version < 7 && s.customName == "downloaded") ? "" : s.customName
+        replaceTitlePill.isChecked = s.replaceTitle
+        qualityBox.selectedIndex = max(0, min(4, s.quality))
+        setLanguageByCode(s.language, save: false)
+    }
+
+    // MARK: - Automated Regression Test & Preview Renderer
+
+    func loadPreviewSample(folderDisplay: String?) {
+        engineUpdate = EngineUpdateInfo(state: .upToDate, localVersion: "2026.12.15", remoteVersion: "2026.12.15")
+        refreshUpdateButton()
+        if let fd = folderDisplay, !fd.isEmpty { folderBox.text = fd }
+        linkRows[0].input.text = "https://www.youtube.com/watch?v=LXb3EKWsInQhttps://youtu.be/jNQXAC9IVRw"
+        _ = addLinkRow("https://www.youtube.com/shorts/Shl_L-iR150", focus: false)
+        refreshLinksSummary()
+        layoutUI()
+    }
+
+    var allPreviewsLoaded: Bool {
+        !activePreviews.isEmpty && activePreviews.allSatisfy { $0.loaded }
+    }
+
+    func runUiRegression() throws -> [String: Any] {
+        func require(_ cond: Bool, _ msg: String) throws {
+            if !cond { throw NSError(domain: "YTDownloadTest", code: 1, userInfo: [NSLocalizedDescriptionKey: msg]) }
+        }
+
+        try require(Loc.currentCode == "en" && downloadBtn.title == "Download", "Default language is English")
+        try require(!Loc.languages.contains(where: { $0.code == "ru" }), "Russian is removed")
+        try require(Loc.languages.contains(where: { $0.code == "uk" }), "Ukrainian is available")
+        try require(customNameBox.text.isEmpty && !replaceTitlePill.isChecked, "File naming defaults to empty")
+        try require(customNameBox.placeholder.contains("leave empty"), "File naming shows gray placeholder")
+        try require(noAudioPill.isChecked && resolvePill.isChecked, "No audio and Resolve checked by default")
+
+        // Glued URLs + Cyrillic test
+        let p1 = URLParser.extractUrls("https://youtu.be/dQw4w9WgXcQhttps://www.youtube.com/watch?v=jNQXAC9IVRw&t=12shttps://www.youtube.com/shorts/Shl_L-iR150")
+        try require(p1.urls.count == 3, "Glued URLs parsed cleanly")
+        let p2 = URLParser.extractUrls("дивисьhttps://youtu.be/dQw4w9WgXcQкрутевідео")
+        try require(p2.urls.count == 1 && p2.urls[0] == "https://youtu.be/dQw4w9WgXcQ", "Glued Cyrillic stripped")
+
+        // StreamingData JSON + pixel resolution test
+        let sampleHtml = """
+        var ytInitialPlayerResponse = {"streamingData":{"adaptiveFormats":[
+          {"itag":315,"width":3840,"height":2160,"initRange":{"start":"0","end":"228"},"fps":60,"qualityLabel":"2160p60","approxDurationMs":"313779"},
+          {"itag":299,"width":1920,"height":1080,"initRange":{"start":"0","end":"740"},"fps":60,"qualityLabel":"1080p60","approxDurationMs":"313779"}
+        ]},"videoDetails":{"lengthSeconds":"314"}};
+        """
+        let item = LinkPreviewItem(url: "https://youtu.be/LXb3EKWsInQ", title: "Test", subtitle: "Channel", isPlaylist: false)
+        PreviewService.parseYouTubeWatchHtml(item, html: sampleHtml)
+        try require(item.durationSeconds == 314, "Duration 314s parsed")
+        try require(item.effectiveQualityLabel(heightCap: 0, audioMode: false) == "3840×2160", "4K pixel resolution")
+        try require(item.effectiveQualityLabel(heightCap: 1080, audioMode: false) == "1920×1080", "1080p cap pixel resolution")
+        try require(item.effectiveQualityLabel(heightCap: 0, audioMode: true) == "3840×2160", "Audio mode preserves video pixel resolution")
+
+        // All 8 languages check
+        for lang in Loc.languages {
+            setLanguageByCode(lang.code, save: false)
+            try require(Loc.currentCode == lang.code, "Switched to \(lang.code)")
+        }
+        setLanguageByCode("en", save: false)
+
+        return [
+            "Success": true,
+            "SupportedLanguages": Loc.languages.map { $0.code },
+            "DefaultCustomNameEmpty": customNameBox.text.isEmpty,
+            "PixelResolutionVerified": true
+        ]
+    }
+}
+
+private func buildMainMenu() -> NSMenu {
+    let mainMenu = NSMenu()
+
+    let appItem = NSMenuItem()
+    mainMenu.addItem(appItem)
+    let appMenu = NSMenu()
+    appMenu.addItem(withTitle: "Quit YTDownload", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+    appItem.submenu = appMenu
+
+    let editItem = NSMenuItem()
+    mainMenu.addItem(editItem)
+    let editMenu = NSMenu(title: "Edit")
+    editMenu.addItem(withTitle: "Undo", action: Selector(("undo:")), keyEquivalent: "z")
+    editMenu.addItem(withTitle: "Redo", action: Selector(("redo:")), keyEquivalent: "Z")
+    editMenu.addItem(.separator())
+    editMenu.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+    editMenu.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+    editMenu.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+    editMenu.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+    editItem.submenu = editMenu
+
+    return mainMenu
+}
+
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    var controller: MainWindowController?
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        let controller = MainWindowController(persistSettings: true)
+        self.controller = controller
+        controller.window.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+        controller.beginBackgroundUpdateCheck()
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+        true
+    }
+}
+
+let args = Array(CommandLine.arguments.dropFirst())
+let app = NSApplication.shared
+app.setActivationPolicy(.regular)
+app.appearance = NSAppearance(named: .darkAqua)
+app.mainMenu = buildMainMenu()
+
+if args.count >= 2 && args[0] == "--ui-test" {
+    let reportPath = args[1]
+    let ctrl = MainWindowController(persistSettings: false)
+    ctrl.layoutUI()
+    do {
+        let checks = try ctrl.runUiRegression()
+        let data = try JSONSerialization.data(withJSONObject: ["Success": true, "Checks": checks, "Errors": []], options: [.prettyPrinted])
+        try data.write(to: URL(fileURLWithPath: reportPath))
+        exit(0)
+    } catch {
+        let errJson: [String: Any] = ["Success": false, "Errors": [error.localizedDescription]]
+        if let data = try? JSONSerialization.data(withJSONObject: errJson, options: [.prettyPrinted]) {
+            try? data.write(to: URL(fileURLWithPath: reportPath))
+        }
+        fputs("UI test failed: \(error.localizedDescription)\n", stderr)
+        exit(1)
+    }
+} else if args.count >= 2 && args[0] == "--render-preview" {
+    let outPath = args[1]
+    let lang = args.count >= 3 ? args[2] : "en"
+    let folderDisp = args.count >= 4 ? args[3] : "~/Downloads/YTDownload"
+
+    let ctrl = MainWindowController(persistSettings: false)
+    ctrl.setLanguageByCode(lang, save: false)
+    ctrl.loadPreviewSample(folderDisplay: folderDisp)
+
+    let deadline = Date().addingTimeInterval(7.5)
+    while Date() < deadline {
+        RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.05))
+        if ctrl.allPreviewsLoaded { break }
+    }
+    RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.1))
+
+    ctrl.window.makeFirstResponder(nil)
+    ctrl.layoutUI()
+    ctrl.root.layoutSubtreeIfNeeded()
+
+    let bounds = ctrl.root.bounds
+    guard let rep = ctrl.root.bitmapImageRepForCachingDisplay(in: bounds) else {
+        fputs("Failed to allocate bitmapImageRep\n", stderr)
+        exit(1)
+    }
+    ctrl.root.cacheDisplay(in: bounds, to: rep)
+    guard let png = rep.representation(using: .png, properties: [:]) else {
+        fputs("Failed to encode PNG\n", stderr)
+        exit(1)
+    }
+    try png.write(to: URL(fileURLWithPath: outPath))
+    exit(0)
+} else {
+    let delegate = AppDelegate()
+    app.delegate = delegate
+    app.run()
+}
