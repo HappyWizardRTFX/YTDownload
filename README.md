@@ -18,15 +18,18 @@
 ### Screenshots
 
 <p align="center">
+  <b>Windows 10 / 11</b><br/>
   <img src="docs/images/windows-en.png" alt="YTDownload on Windows" width="880"/>
 </p>
 
-<details>
-<summary><b>macOS & Multilingual UI Preview</b></summary>
-<br/>
 <p align="center">
-  <img src="docs/images/macos-en.png" alt="YTDownload on macOS" width="860"/>
+  <b>macOS (Apple Silicon &amp; Intel Universal)</b><br/>
+  <img src="docs/images/macos-en.png" alt="YTDownload on macOS" width="880"/>
 </p>
+
+<details>
+<summary><b>Multilingual UI Preview (8 Languages Built In)</b></summary>
+<br/>
 <p align="center">
   <img src="docs/images/windows-uk.png" alt="YTDownload Ukrainian UI" width="860"/>
 </p>
