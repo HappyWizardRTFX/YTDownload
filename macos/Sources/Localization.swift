@@ -87,6 +87,17 @@ enum Loc {
         }
     }
 
+    static func shortQualityLabel(_ index: Int) -> String {
+        switch index {
+        case 0: return t("q.short_best")
+        case 1: return t("q.short_1080")
+        case 2: return t("q.short_720")
+        case 3: return t("q.short_480")
+        case 4: return t("q.short_audio")
+        default: return t("q.short_auto")
+        }
+    }
+
     private static func slavicPlural(_ n: Int, _ one: String, _ few: String, _ many: String) -> String {
         let mod100 = abs(n) % 100
         let mod10 = mod100 % 10
@@ -98,9 +109,10 @@ enum Loc {
 
     private static let tables: [String: [String: String]] = [
         "en": [
-            "window.title": "YTDownload 3.0 · Video, Channel & AI Studio",
+            "window.title": "YTDownload 3.1 · Video, Channel & Live Queue Studio",
             "header.subtitle": "Videos & playlists, ready for editing and playback",
             "section.links": "LINKS & PLAYLISTS",
+            "section.queue": "DOWNLOAD QUEUE",
             "section.quality": "QUALITY",
             "section.format": "EXPORT FORMAT",
             "section.compress": "SMART COMPRESSION",
@@ -210,8 +222,40 @@ enum Loc {
             "log.cancelled": "Operation cancelled.",
             "log.update_done": "Engine update complete.",
             "log.error_prefix": "ERROR: ",
-            "footer.left": "YTDownload 3.0 · macOS Universal · GPU Compression · Full Channels · AI Mode",
-            "footer.right": "Cmd+V multi-link paste · Drag & drop supported",
+            "footer.left": "YTDownload 3.1 · macOS Universal · Live Queue · GPU Compression · Full Channels",
+            "footer.right": "Cmd+V multi-link paste · Queue links anytime while downloading",
+            "btn.add_queue": "+  Add to Queue",
+            "btn.row_queue": "+ Queue",
+            "btn.clear_queue": "Clear finished / waiting",
+            "q.short_auto": "Auto",
+            "q.short_best": "4K",
+            "q.short_1080": "1080p",
+            "q.short_720": "720p",
+            "q.short_480": "480p",
+            "q.short_audio": "Audio",
+            "q.menu_auto": "Auto (use main Quality)",
+            "folder.menu_pick": "Choose custom folder for this link…",
+            "folder.menu_reset": "Use main Save Location ({0})",
+            "tip.row_quality": "Custom quality for this link (or Auto)",
+            "tip.row_folder": "Choose a custom save folder for this link",
+            "tip.row_folder_set": "Custom save folder: {0} (click to change or reset)",
+            "tip.row_queue": "Add this row directly to the live download queue",
+            "tip.add_queue": "Add current links to the download queue (even while downloading)",
+            "tip.queue_quality": "Click to change quality for this queued link",
+            "tip.queue_folder": "Save to: {0} (click to change folder)",
+            "tip.queue_folder_open": "Saved in: {0} (click to open folder)",
+            "tip.queue_remove": "Remove from queue",
+            "tip.queue_skip": "Cancel and skip this active download",
+            "queue.state_active": "Active",
+            "queue.state_waiting": "Queued",
+            "queue.state_done": "Done",
+            "queue.state_failed": "Error",
+            "queue.state_cancelled": "Skipped",
+            "queue.header_active": "DOWNLOAD QUEUE · {0} active, {1} waiting",
+            "queue.header_waiting": "DOWNLOAD QUEUE · {0} waiting",
+            "queue.header_done": "DOWNLOAD QUEUE · {0} finished",
+            "status.queued_ready": "{0} in queue — click Download to start",
+            "log.queued_added": "Queued ({0} → {1}): {2}",
             "count.links": "{0} links",
             "count.files": "{0} files",
             "err.need_url": "Paste at least one video, playlist, or channel link.",
@@ -254,9 +298,10 @@ enum Loc {
             "eng.gpu_fallback": "GPU encoder unavailable for this stream — using CPU encoder."
         ],
         "uk": [
-            "window.title": "YTDownload 3.0 · Студія відео, каналів та AI-стиснення",
+            "window.title": "YTDownload 3.1 · Студія відео, каналів та живої черги",
             "header.subtitle": "Відео та плейлисти — готові для монтажу й перегляду",
             "section.links": "ПОСИЛАННЯ ТА ПЛЕЙЛИСТИ",
+            "section.queue": "ЧЕРГА ЗАВАНТАЖЕНЬ",
             "section.quality": "ЯКІСТЬ",
             "section.format": "ФОРМАТ ЕКСПОРТУ",
             "section.compress": "РОЗУМНЕ СТИСНЕННЯ",
@@ -335,13 +380,40 @@ enum Loc {
             "status.cancelling": "Скасовую…",
             "status.error": "Помилка — дивіться журнал нижче",
             "log.welcome": "Вставте одне або одразу багато посилань поспіль (навіть без пробілів) або додайте рядки кнопкою «+ Додати посилання».\nПідтримуються відео, Shorts, плейлисти, канали YouTube та інші сайти.",
-            "footer.left": "YTDownload 3.0 · macOS Universal · GPU-стиснення · Повні канали · AI-режим",
-            "footer.right": "Cmd+V — вставка посилань · перетягування посилань підтримується",
+            "footer.left": "YTDownload 3.1 · macOS Universal · Жива черга · GPU-стиснення · Повні канали",
+            "footer.right": "Cmd+V — вставка посилань · додавайте в чергу просто під час завантаження",
+            "btn.add_queue": "+  До черги",
+            "btn.row_queue": "+ Черга",
+            "btn.clear_queue": "Очистити чергу",
+            "q.short_auto": "Авто",
+            "q.short_audio": "Аудіо",
+            "q.menu_auto": "Авто (основна якість)",
+            "folder.menu_pick": "Обрати іншу папку для цього посилання…",
+            "folder.menu_reset": "Використовувати основну папку ({0})",
+            "queue.state_active": "Активно",
+            "queue.state_waiting": "У черзі",
+            "queue.state_done": "Готово",
+            "queue.state_failed": "Збій",
+            "queue.state_cancelled": "Пропуск",
+            "queue.header_active": "ЧЕРГА ЗАВАНТАЖЕНЬ · активно: {0}, у черзі: {1}",
+            "queue.header_waiting": "ЧЕРГА ЗАВАНТАЖЕНЬ · у черзі: {0}",
+            "queue.header_done": "ЧЕРГА ЗАВАНТАЖЕНЬ · завершено: {0}",
+            "status.queued_ready": "У черзі: {0} — натисніть «Завантажити» для старту",
+            "log.queued_added": "Додано в чергу ({0} → {1}): {2}",
             "count.links": "{0} посилань",
             "count.files": "{0} файлів"
         ],
         "ko": [
-            "window.title": "YTDownload 3.0 · 비디오·채널 & AI 스튜디오",
+            "window.title": "YTDownload 3.1 · 비디오·채널 & 실시간 대기열 스튜디오",
+            "section.queue": "다운로드 대기열",
+            "btn.add_queue": "+  대기열 추가",
+            "btn.row_queue": "+ 대기열",
+            "btn.clear_queue": "대기열 비우기",
+            "q.short_auto": "자동",
+            "q.short_audio": "오디오",
+            "queue.state_active": "진행 중",
+            "queue.state_waiting": "대기 중",
+            "queue.state_done": "완료",
             "header.subtitle": "영상과 재생목록을 편집 및 재생용으로 바로 저장",
             "section.links": "링크 및 재생목록",
             "section.quality": "화질",
@@ -398,7 +470,11 @@ enum Loc {
             "count.files": "파일 {0}개"
         ],
         "es": [
-            "window.title": "YTDownload 3.0 · Estudio de Videos, Canales e IA",
+            "window.title": "YTDownload 3.1 · Estudio de Videos, Canales y Cola en Vivo",
+            "section.queue": "COLA DE DESCARGA",
+            "btn.add_queue": "+  Añadir a la cola",
+            "btn.row_queue": "+ Cola",
+            "btn.clear_queue": "Limpiar cola",
             "header.subtitle": "Videos y listas listos para edición y reproducción",
             "section.links": "ENLACES Y LISTAS",
             "section.quality": "CALIDAD",
@@ -435,7 +511,11 @@ enum Loc {
             "status.ready": "Listo para descargar"
         ],
         "de": [
-            "window.title": "YTDownload 3.0 · Video-, Kanal- & KI-Studio",
+            "window.title": "YTDownload 3.1 · Video-, Kanal- & Live-Warteschlangen-Studio",
+            "section.queue": "WARTESCHLANGE",
+            "btn.add_queue": "+  Zur Warteschlange",
+            "btn.row_queue": "+ Queue",
+            "btn.clear_queue": "Liste leeren",
             "header.subtitle": "Videos & Playlists bereit für Schnitt und Wiedergabe",
             "section.links": "LINKS & PLAYLISTS",
             "section.quality": "QUALITÄT",
@@ -472,7 +552,11 @@ enum Loc {
             "status.ready": "Bereit zum Herunterladen"
         ],
         "fr": [
-            "window.title": "YTDownload 3.0 · Studio Vidéo, Chaînes & IA",
+            "window.title": "YTDownload 3.1 · Studio Vidéo, Chaînes & File d'attente",
+            "section.queue": "FILE D'ATTENTE",
+            "btn.add_queue": "+  Ajouter à la file",
+            "btn.row_queue": "+ File",
+            "btn.clear_queue": "Vider la liste",
             "header.subtitle": "Vidéos et playlists prêtes pour le montage et la lecture",
             "section.links": "LIENS ET PLAYLISTS",
             "section.quality": "QUALITÉ",
@@ -509,7 +593,13 @@ enum Loc {
             "status.ready": "Prêt à télécharger"
         ],
         "ja": [
-            "window.title": "YTDownload 3.0 · 動画・チャンネル & AIスタジオ",
+            "window.title": "YTDownload 3.1 · 動画・チャンネル & ライブキュースタジオ",
+            "section.queue": "ダウンロードキュー",
+            "btn.add_queue": "+  キューに追加",
+            "btn.row_queue": "+ キュー",
+            "btn.clear_queue": "一覧をクリア",
+            "q.short_auto": "自動",
+            "q.short_audio": "音声",
             "header.subtitle": "動画やプレイリストを編集・再生向けにすぐ保存",
             "section.links": "リンク・プレイリスト",
             "section.quality": "画質",
@@ -548,7 +638,13 @@ enum Loc {
             "count.files": "{0} ファイル"
         ],
         "zh": [
-            "window.title": "YTDownload 3.0 · 视频、频道与 AI 工作室",
+            "window.title": "YTDownload 3.1 · 视频、频道与实时队列工作室",
+            "section.queue": "下载队列",
+            "btn.add_queue": "+  加入队列",
+            "btn.row_queue": "+ 队列",
+            "btn.clear_queue": "清空列表",
+            "q.short_auto": "自动",
+            "q.short_audio": "音频",
             "header.subtitle": "视频与播放列表，直接适配剪辑与播放",
             "section.links": "链接与播放列表",
             "section.quality": "画质",

@@ -21,11 +21,30 @@ final class LinkRowView: FlippedView {
     let badge = PillBadgeView()
     let input = StudioInputBox(frame: .zero)
     let pasteBtn = StudioButton()
+    let qualityBtn = StudioButton()
+    let folderBtn = StudioButton()
+    let queueBtn = StudioButton()
     let removeBtn = StudioButton()
     var showIndex = false
 
-    init(initialText: String, onChanged: @escaping () -> Void, onRemove: @escaping () -> Void) {
-        super.init(frame: NSRect(x: 0, y: 0, width: 800, height: 38))
+    var customQualityIndex: Int = -1 // -1 = Auto, 0..4 = per-link override
+    var customFolder: String = ""
+
+    private let onPickFolder: (String) -> String?
+    private let onCurrentMainFolder: () -> String
+
+    init(
+        initialText: String,
+        onChanged: @escaping () -> Void,
+        onPickFolder: @escaping (String) -> String?,
+        onCurrentMainFolder: @escaping () -> String,
+        onQueueRow: @escaping () -> Void,
+        onRemove: @escaping () -> Void
+    ) {
+        self.onPickFolder = onPickFolder
+        self.onCurrentMainFolder = onCurrentMainFolder
+        super.init(frame: NSRect(x: 0, y: 0, width: 840, height: 38))
+
         badge.font = .boldSystemFont(ofSize: 11)
         badge.horizontalPadding = 6
         badge.isHidden = true
@@ -36,7 +55,7 @@ final class LinkRowView: FlippedView {
 
         pasteBtn.variant = .secondary
         pasteBtn.title = Loc.t("btn.paste")
-        pasteBtn.font = .systemFont(ofSize: 12)
+        pasteBtn.font = .systemFont(ofSize: 11.6)
         pasteBtn.onClick = { [weak self] in
             guard let self = self, self.input.isEditable else { return }
             if let str = NSPasteboard.general.string(forType: .string) {
@@ -48,23 +67,81 @@ final class LinkRowView: FlippedView {
             }
         }
 
+        qualityBtn.variant = .secondary
+        qualityBtn.drawChevron = true
+        qualityBtn.font = .boldSystemFont(ofSize: 11.4)
+        qualityBtn.onClick = { [weak self] in
+            guard let self = self else { return }
+            let opts = [Loc.t("q.menu_auto"), Loc.t("q.best"), Loc.t("q.1080"), Loc.t("q.720"), Loc.t("q.480"), Loc.t("q.audio")]
+            StudioPopupMenuHelper.show(options: opts, selectedIndex: self.customQualityIndex + 1, in: self, anchorRect: self.qualityBtn.frame) { picked in
+                self.customQualityIndex = picked - 1
+                self.refreshOverrideVisuals()
+            }
+        }
+
+        folderBtn.variant = .secondary
+        folderBtn.title = ""
+        folderBtn.drawFolderIcon = true
+        folderBtn.onClick = { [weak self] in
+            guard let self = self else { return }
+            if self.customFolder.isEmpty {
+                if let picked = self.onPickFolder(self.onCurrentMainFolder()), !picked.isEmpty {
+                    self.customFolder = picked
+                    self.refreshOverrideVisuals()
+                }
+            } else {
+                let opts = [Loc.t("folder.menu_pick"), Loc.f("folder.menu_reset", self.onCurrentMainFolder())]
+                StudioPopupMenuHelper.show(options: opts, selectedIndex: 0, in: self, anchorRect: self.folderBtn.frame) { idx in
+                    if idx == 0 {
+                        if let picked = self.onPickFolder(self.customFolder), !picked.isEmpty {
+                            self.customFolder = picked
+                        }
+                    } else {
+                        self.customFolder = ""
+                    }
+                    self.refreshOverrideVisuals()
+                }
+            }
+        }
+
+        queueBtn.variant = .softAccent
+        queueBtn.title = Loc.t("btn.row_queue")
+        queueBtn.font = .boldSystemFont(ofSize: 11.5)
+        queueBtn.onClick = onQueueRow
+
         removeBtn.variant = .dangerIcon
         removeBtn.title = "×"
         removeBtn.font = .boldSystemFont(ofSize: 15)
         removeBtn.onClick = onRemove
 
-        addSubview(badge)
-        addSubview(input)
-        addSubview(pasteBtn)
-        addSubview(removeBtn)
+        for v in [badge, input, pasteBtn, qualityBtn, folderBtn, queueBtn, removeBtn] { addSubview(v) }
+        refreshOverrideVisuals()
     }
 
     required init?(coder: NSCoder) { fatalError() }
 
+    func resetOverrides() {
+        customQualityIndex = -1
+        customFolder = ""
+        refreshOverrideVisuals()
+    }
+
+    func refreshOverrideVisuals() {
+        qualityBtn.title = Loc.shortQualityLabel(customQualityIndex)
+        qualityBtn.variant = customQualityIndex >= 0 ? .softAccent : .secondary
+        qualityBtn.toolTip = Loc.t("tip.row_quality")
+
+        folderBtn.variant = customFolder.isEmpty ? .secondary : .softAccent
+        folderBtn.toolTip = customFolder.isEmpty ? Loc.t("tip.row_folder") : Loc.f("tip.row_folder_set", customFolder)
+        queueBtn.toolTip = Loc.t("tip.row_queue")
+        needsLayout = true
+    }
+
     func applyLanguage() {
         input.placeholder = Loc.t("links.placeholder")
         pasteBtn.title = Loc.t("btn.paste")
-        needsLayout = true
+        queueBtn.title = Loc.t("btn.row_queue")
+        refreshOverrideVisuals()
     }
 
     func updateIndex(_ idx: Int, visible: Bool) {
@@ -77,22 +154,33 @@ final class LinkRowView: FlippedView {
     func setEditable(_ editable: Bool) {
         input.isEditable = editable
         pasteBtn.isEnabled = editable
+        qualityBtn.isEnabled = editable
+        folderBtn.isEnabled = editable
+        queueBtn.isEnabled = editable
         removeBtn.isEnabled = editable
     }
 
     override func layout() {
         super.layout()
         let h: CGFloat = 36
-        let rmW: CGFloat = 36
-        let pasteW = max(84, pasteBtn.measureWidth(minWidth: 84))
+        let rmW: CGFloat = 34
+        let qRowW = max(80, queueBtn.measureWidth(minWidth: 80) - 8)
+        let fldW: CGFloat = 36
+        let qSz = (qualityBtn.title as NSString).size(withAttributes: [.font: qualityBtn.font])
+        let qualW = max(68, ceil(qSz.width) + 26)
+        let pasteW = max(72, pasteBtn.measureWidth(minWidth: 72) - 8)
+
         var leftX: CGFloat = 0
         if showIndex {
             badge.frame = NSRect(x: 0, y: (h - 24) / 2, width: 26, height: 24)
             leftX = 34
         }
         removeBtn.frame = NSRect(x: bounds.width - rmW, y: 0, width: rmW, height: h)
-        pasteBtn.frame = NSRect(x: removeBtn.frame.minX - 6 - pasteW, y: 0, width: pasteW, height: h)
-        input.frame = NSRect(x: leftX, y: 0, width: max(60, pasteBtn.frame.minX - 8 - leftX), height: h)
+        queueBtn.frame = NSRect(x: removeBtn.frame.minX - 5 - qRowW, y: 0, width: qRowW, height: h)
+        folderBtn.frame = NSRect(x: queueBtn.frame.minX - 5 - fldW, y: 0, width: fldW, height: h)
+        qualityBtn.frame = NSRect(x: folderBtn.frame.minX - 5 - qualW, y: 0, width: qualW, height: h)
+        pasteBtn.frame = NSRect(x: qualityBtn.frame.minX - 5 - pasteW, y: 0, width: pasteW, height: h)
+        input.frame = NSRect(x: leftX, y: 0, width: max(60, pasteBtn.frame.minX - 6 - leftX), height: h)
     }
 }
 
@@ -147,9 +235,14 @@ final class MainWindowController: NSObject, NSWindowDelegate {
     private let percentLabel = NSTextField(labelWithString: "")
     private let progressBar = StudioProgressBar()
     private let downloadBtn = StudioButton()
+    private let addQueueBtn = StudioButton()
     private let cancelBtn = StudioButton()
     private let openFolderBtn = StudioButton()
     private let updateBtn = StudioButton()
+    private let queueDivider = StudioDivider()
+    private let queueTitle = NSTextField(labelWithString: "")
+    private let clearQueueBtn = StudioButton()
+    private let queueListView = QueueListView()
 
     private let logCard = StudioCardView()
     private let logTitle = NSTextField(labelWithString: "")
@@ -175,7 +268,12 @@ final class MainWindowController: NSObject, NSWindowDelegate {
     private var baseLinksBadgeText = ""
     private var currentFormatOptions: [ExportFormat] = []
     private var activePreviews: [LinkPreviewItem] = []
-    private var activeToken: CancellationToken?
+
+    private var downloadQueue: [QueuedDownloadItem] = []
+    private var activeQueueToken: CancellationToken?
+    private var currentItemToken: CancellationToken?
+    private var isUpdatingEngine = false
+
     private var engineUpdate = EngineUpdateInfo()
     private var checkingUpdate = false
     private var hasLogActivity = false
@@ -185,7 +283,7 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         self.persistSettings = persistSettings
         self.settingsURL = ToolPaths.appSupportDir.appendingPathComponent("settings.json")
 
-        let rect = NSRect(x: 0, y: 0, width: 956, height: 936)
+        let rect = NSRect(x: 0, y: 0, width: 968, height: 1026)
         window = NSWindow(
             contentRect: rect,
             styleMask: [.titled, .closable, .miniaturizable, .resizable],
@@ -196,7 +294,7 @@ final class MainWindowController: NSObject, NSWindowDelegate {
 
         window.appearance = NSAppearance(named: .darkAqua)
         window.backgroundColor = Theme.bg
-        window.minSize = NSSize(width: 880, height: 816)
+        window.minSize = NSSize(width: 880, height: 820)
         window.delegate = self
         window.center()
 
@@ -222,7 +320,7 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         titleLabel.textColor = Theme.textPrimary
 
         versionPill.font = .boldSystemFont(ofSize: 10.5)
-        versionPill.setStyle(text: "v3.0", fill: Theme.softAccentBg, border: Theme.softAccentBorder, textCol: Theme.accent)
+        versionPill.setStyle(text: "v3.1", fill: Theme.softAccentBg, border: Theme.softAccentBorder, textCol: Theme.accent)
 
         subtitleLabel.font = .systemFont(ofSize: 12.5)
         subtitleLabel.textColor = Theme.textSecondary
@@ -271,7 +369,7 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         _ = addLinkRow("", focus: false)
 
         // Settings card
-        for s in [qualityTitle, formatTitle, compressTitle, namingTitle, folderTitle] { Self.styleSection(s) }
+        for s in [qualityTitle, formatTitle, compressTitle, namingTitle, folderTitle, queueTitle] { Self.styleSection(s) }
         hintLabel.font = .systemFont(ofSize: 11.4)
         hintLabel.textColor = Theme.textSecondary
         hintLabel.lineBreakMode = .byTruncatingTail
@@ -366,7 +464,9 @@ final class MainWindowController: NSObject, NSWindowDelegate {
 
         folderBox.text = ToolPaths.defaultDownloadsDir
         folderBox.onTextChanged = { [weak self] _ in
-            if let self = self, self.persistSettings { self.saveSettings() }
+            guard let self = self else { return }
+            self.queueListView.setItems(self.downloadQueue, defaultFolder: self.currentMainFolderPath())
+            if self.persistSettings { self.saveSettings() }
         }
 
         browseBtn.variant = .highContrastAccent
@@ -381,6 +481,7 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         defaultFolderBtn.onClick = { [weak self] in
             guard let self = self else { return }
             self.folderBox.text = ToolPaths.defaultDownloadsDir
+            self.queueListView.setItems(self.downloadQueue, defaultFolder: self.currentMainFolderPath())
             if self.persistSettings { self.saveSettings() }
         }
 
@@ -392,7 +493,7 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         }
         root.addSubview(settingsCard)
 
-        // Action card
+        // Action & Live Queue card
         statusLabel.font = .boldSystemFont(ofSize: 12.5)
         statusLabel.textColor = Theme.accent
         percentLabel.font = .boldSystemFont(ofSize: 12)
@@ -403,7 +504,12 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         downloadBtn.cornerRadius = 9
         downloadBtn.drawDownloadIcon = true
         downloadBtn.font = .boldSystemFont(ofSize: 12.8)
-        downloadBtn.onClick = { [weak self] in self?.startDownload() }
+        downloadBtn.onClick = { [weak self] in self?.startOrResumeQueue() }
+
+        addQueueBtn.variant = .softAccent
+        addQueueBtn.cornerRadius = 9
+        addQueueBtn.font = .boldSystemFont(ofSize: 12.5)
+        addQueueBtn.onClick = { [weak self] in self?.enqueueFromAllRowsWithFeedback() }
 
         cancelBtn.variant = .secondary
         cancelBtn.cornerRadius = 9
@@ -419,7 +525,51 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         updateBtn.drawCheckWhenMuted = true
         updateBtn.onClick = { [weak self] in self?.runEngineUpdate() }
 
-        for v in [statusLabel, percentLabel, progressBar, downloadBtn, cancelBtn, openFolderBtn, updateBtn] {
+        clearQueueBtn.variant = .ghost
+        clearQueueBtn.font = .systemFont(ofSize: 11.2)
+        clearQueueBtn.onClick = { [weak self] in self?.clearNonActiveQueueItems() }
+
+        queueDivider.isHidden = true
+        queueTitle.isHidden = true
+        clearQueueBtn.isHidden = true
+        queueListView.isHidden = true
+
+        queueListView.onQualityClick = { [weak self] item, rect in
+            guard let self = self, item.state == .pending else { return }
+            let opts = [Loc.t("q.best"), Loc.t("q.1080"), Loc.t("q.720"), Loc.t("q.480"), Loc.t("q.audio")]
+            StudioPopupMenuHelper.show(options: opts, selectedIndex: item.qualityIndex, in: self.queueListView, anchorRect: rect) { picked in
+                item.qualityIndex = max(0, min(4, picked))
+                self.queueListView.needsDisplay = true
+            }
+        }
+        queueListView.onFolderClick = { [weak self] item, _ in
+            guard let self = self else { return }
+            if item.state == .completed {
+                if let f = item.savedFile, FileManager.default.fileExists(atPath: f) {
+                    NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: f)])
+                } else {
+                    NSWorkspace.shared.open(URL(fileURLWithPath: item.folder))
+                }
+                return
+            }
+            guard item.state == .pending else { return }
+            if let picked = self.pickFolderModal(initialPath: item.folder), !picked.isEmpty {
+                item.folder = picked
+                self.queueListView.needsDisplay = true
+            }
+        }
+        queueListView.onRemoveClick = { [weak self] item in
+            guard let self = self else { return }
+            if item.state == .downloading {
+                self.currentItemToken?.cancel()
+                return
+            }
+            self.downloadQueue.removeAll { $0 === item }
+            self.syncQueueState()
+        }
+
+        for v in [statusLabel, percentLabel, progressBar, downloadBtn, addQueueBtn, cancelBtn, openFolderBtn, updateBtn,
+                  queueDivider, queueTitle, clearQueueBtn, queueListView] {
             actionCard.addSubview(v)
         }
         root.addSubview(actionCard)
@@ -477,6 +627,27 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         return (!isAud && savedCompressEnabled) ? savedCompressMode : .none
     }
 
+    func currentMainFolderPath() -> String {
+        let trimmed = folderBox.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? ToolPaths.defaultDownloadsDir : (trimmed as NSString).expandingTildeInPath
+    }
+
+    func pickFolderModal(initialPath: String) -> String? {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.canCreateDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.message = Loc.t("folder.dialog")
+        let expanded = (initialPath as NSString).expandingTildeInPath
+        if FileManager.default.fileExists(atPath: expanded) {
+            panel.directoryURL = URL(fileURLWithPath: expanded)
+        } else if FileManager.default.fileExists(atPath: currentMainFolderPath()) {
+            panel.directoryURL = URL(fileURLWithPath: currentMainFolderPath())
+        }
+        return (panel.runModal() == .OK) ? panel.url?.path : nil
+    }
+
     func setLanguageByCode(_ code: String, save: Bool) {
         Loc.setLanguage(code)
         languageBox.selectedIndex = Loc.languageIndex(Loc.currentCode)
@@ -494,6 +665,7 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         rebuildFormatDropdown()
         applyLocalizedText()
         refreshLinksSummary()
+        syncQueueState()
         layoutUI()
         if save { saveSettings() }
     }
@@ -520,13 +692,13 @@ final class MainWindowController: NSObject, NSWindowDelegate {
 
     private func syncToggles() {
         let isAud = (qualityBox.selectedIndex == 4) || selectedFormat.isAudio
-        noAudioPill.isEnabled = (activeToken == nil) && !isAud
+        noAudioPill.isEnabled = !isUpdatingEngine && !isAud
         noAudioPill.isChecked = !isAud && savedNoAudio
-        resolvePill.isEnabled = (activeToken == nil)
+        resolvePill.isEnabled = !isUpdatingEngine
         resolvePill.isChecked = savedForResolve
-        compressPill.isEnabled = (activeToken == nil) && !isAud
+        compressPill.isEnabled = !isUpdatingEngine && !isAud
         compressPill.isChecked = !isAud && savedCompressEnabled
-        compressPresetBox.isEnabled = (activeToken == nil) && !isAud && savedCompressEnabled
+        compressPresetBox.isEnabled = !isUpdatingEngine && !isAud && savedCompressEnabled
     }
 
     private func applyLocalizedText() {
@@ -557,10 +729,14 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         browseBtn.title = Loc.t("btn.browse")
         defaultFolderBtn.title = Loc.t("btn.default")
         downloadBtn.title = Loc.t("btn.download")
+        addQueueBtn.title = Loc.t("btn.add_queue")
+        addQueueBtn.toolTip = Loc.t("tip.add_queue")
+        clearQueueBtn.title = Loc.t("btn.clear_queue")
         cancelBtn.title = Loc.t("btn.cancel")
         openFolderBtn.title = Loc.t("btn.open_folder")
         copyLogBtn.title = Loc.t("btn.copy_log")
         refreshUpdateButton()
+        refreshQueueHeaderText()
 
         for r in linkRows { r.applyLanguage() }
         if !hasLogActivity {
@@ -720,12 +896,20 @@ final class MainWindowController: NSObject, NSWindowDelegate {
     @discardableResult
     func addLinkRow(_ text: String, focus: Bool) -> LinkRowView {
         var rowRef: LinkRowView!
-        let row = LinkRowView(initialText: text, onChanged: { [weak self] in
-            self?.refreshLinksSummary()
-        }, onRemove: { [weak self] in
-            guard let self = self, let r = rowRef else { return }
-            self.removeOrClearRow(r)
-        })
+        let row = LinkRowView(
+            initialText: text,
+            onChanged: { [weak self] in self?.refreshLinksSummary() },
+            onPickFolder: { [weak self] initial in self?.pickFolderModal(initialPath: initial) },
+            onCurrentMainFolder: { [weak self] in self?.currentMainFolderPath() ?? ToolPaths.defaultDownloadsDir },
+            onQueueRow: { [weak self] in
+                guard let self = self, let r = rowRef else { return }
+                self.enqueueSingleRow(r)
+            },
+            onRemove: { [weak self] in
+                guard let self = self, let r = rowRef else { return }
+                self.removeOrClearRow(r)
+            }
+        )
         rowRef = row
         linkRows.append(row)
         rowsHost.addSubview(row)
@@ -736,9 +920,10 @@ final class MainWindowController: NSObject, NSWindowDelegate {
     }
 
     private func removeOrClearRow(_ row: LinkRowView) {
-        guard activeToken == nil else { return }
+        guard !isUpdatingEngine else { return }
         if linkRows.count <= 1 {
             row.input.text = ""
+            row.resetOverrides()
             refreshLinksSummary()
             return
         }
@@ -751,18 +936,19 @@ final class MainWindowController: NSObject, NSWindowDelegate {
     }
 
     func clearAllLinks() {
-        guard activeToken == nil else { return }
+        guard !isUpdatingEngine else { return }
         while linkRows.count > 1 {
             let last = linkRows.removeLast()
             last.removeFromSuperview()
         }
         linkRows.first?.input.text = ""
+        linkRows.first?.resetOverrides()
         refreshLinksSummary()
         layoutUI()
     }
 
     func splitLinksAcrossRows() {
-        guard activeToken == nil else { return }
+        guard !isUpdatingEngine else { return }
         let extracted = URLParser.extractUrls(linkRows.map { $0.input.text })
         guard !extracted.urls.isEmpty else { return }
         while linkRows.count > 1 {
@@ -808,10 +994,11 @@ final class MainWindowController: NSObject, NSWindowDelegate {
             PreviewService.fetchBatch(activePreviews) { [weak self] in
                 self?.previewStrip.needsDisplay = true
                 self?.updateEstimatedSizeSummary()
+                self?.syncQueueTitlesFromPreviews()
             }
         }
 
-        if activeToken == nil {
+        if !isUpdatingEngine {
             let canSplit = texts.contains { URLParser.extractUrls($0).urls.count > 1 }
             splitBtn.isEnabled = canSplit
             clearBtn.isEnabled = hasAny || linkRows.count > 1
@@ -823,6 +1010,164 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         let inW = linksCard.bounds.width - 36
         if inW > 100 {
             linksBadge.frame = NSRect(x: 18 + inW - linksBadge.frame.width, y: 12, width: linksBadge.frame.width, height: 24)
+        }
+    }
+
+    private func refreshQueueHeaderText() {
+        let active = downloadQueue.filter { $0.state == .downloading }.count
+        let waiting = downloadQueue.filter { $0.state == .pending }.count
+        let done = downloadQueue.filter { $0.state == .completed }.count
+        if active > 0 {
+            queueTitle.stringValue = Loc.f("queue.header_active", active, waiting)
+        } else if waiting > 0 {
+            queueTitle.stringValue = Loc.f("queue.header_waiting", waiting)
+        } else {
+            queueTitle.stringValue = Loc.f("queue.header_done", done)
+        }
+    }
+
+    private func syncQueueTitlesFromPreviews() {
+        var changed = false
+        for q in downloadQueue {
+            let ph = PreviewService.placeholder(for: q.url, channelScope: q.channelScope)
+            if ph.loaded && !ph.title.isEmpty && q.displayTitle != ph.title {
+                q.displayTitle = ph.title
+                changed = true
+            }
+        }
+        if changed { queueListView.needsDisplay = true }
+    }
+
+    private func syncQueueState() {
+        let hasItems = !downloadQueue.isEmpty
+        queueDivider.isHidden = !hasItems
+        queueTitle.isHidden = !hasItems
+        clearQueueBtn.isHidden = !hasItems
+        queueListView.isHidden = !hasItems
+        queueListView.setItems(downloadQueue, defaultFolder: currentMainFolderPath())
+        refreshQueueHeaderText()
+
+        let runningQueue = (activeQueueToken != nil && !isUpdatingEngine)
+        addQueueBtn.variant = runningQueue ? .primary : .softAccent
+        clearQueueBtn.isEnabled = downloadQueue.contains { $0.state != .downloading }
+        layoutUI()
+    }
+
+    private func clearNonActiveQueueItems() {
+        downloadQueue.removeAll { $0.state != .downloading }
+        syncQueueState()
+        if activeQueueToken == nil && !downloadQueue.contains(where: { $0.state == .pending }) {
+            statusLabel.stringValue = Loc.t("status.ready")
+            statusLabel.textColor = Theme.accent
+        }
+    }
+
+    private func buildQueuedItem(url: String, rowQualityOverride: Int, rowFolderOverride: String) -> QueuedDownloadItem {
+        var qIdx = rowQualityOverride >= 0 ? rowQualityOverride : max(0, min(4, qualityBox.selectedIndex))
+        let folder = rowFolderOverride.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? currentMainFolderPath()
+            : (rowFolderOverride as NSString).expandingTildeInPath
+
+        let curFmt = selectedFormat
+        let vidFmt = curFmt.isAudio ? savedVideoFormat : curFmt
+        let audFmt = curFmt.isAudio ? curFmt : savedAudioFormat
+        if qIdx != 4 && curFmt.isAudio && rowQualityOverride < 0 { qIdx = 4 }
+
+        let ph = PreviewService.placeholder(for: url, channelScope: savedChannelScope)
+        let dispTitle = (ph.loaded && !ph.title.isEmpty) ? ph.title : ""
+
+        let item = QueuedDownloadItem(
+            id: UUID().uuidString,
+            url: url,
+            displayTitle: dispTitle,
+            folder: folder,
+            qualityIndex: qIdx,
+            videoFormat: vidFmt,
+            audioFormat: audFmt,
+            noAudio: savedNoAudio,
+            forResolve: savedForResolve,
+            compression: savedCompressEnabled ? savedCompressMode : .none,
+            channelScope: savedChannelScope,
+            customName: customNameBox.text,
+            replaceTitle: replaceTitlePill.isChecked,
+            state: .pending
+        )
+
+        if !ph.loaded && !ph.scanning {
+            PreviewService.fetchBatch([ph]) { [weak self] in
+                self?.syncQueueTitlesFromPreviews()
+            }
+        }
+        return item
+    }
+
+    private func showWarning(_ message: String) {
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "YTDownload"
+        alert.informativeText = message
+        alert.runModal()
+    }
+
+    func enqueueSingleRow(_ row: LinkRowView) {
+        guard !isUpdatingEngine else { return }
+        let extracted = URLParser.extractUrls(row.input.text)
+        if extracted.urls.isEmpty {
+            showWarning(Loc.t("err.need_url"))
+            return
+        }
+        for u in extracted.urls {
+            let item = buildQueuedItem(url: u, rowQualityOverride: row.customQualityIndex, rowFolderOverride: row.customFolder)
+            downloadQueue.append(item)
+            appendLog(Loc.f("log.queued_added", Loc.shortQualityLabel(item.qualityIndex), item.folder, item.url))
+        }
+        removeOrClearRow(row)
+        syncQueueState()
+        if activeQueueToken == nil {
+            let waiting = downloadQueue.filter { $0.state == .pending }.count
+            statusLabel.stringValue = Loc.f("status.queued_ready", waiting)
+            statusLabel.textColor = Theme.accent
+        }
+    }
+
+    @discardableResult
+    func enqueueRowsFromInputs() -> [QueuedDownloadItem] {
+        var added: [QueuedDownloadItem] = []
+        var seen = Set<String>()
+        for row in linkRows {
+            let extracted = URLParser.extractUrls(row.input.text)
+            for u in extracted.urls {
+                let key = u.lowercased()
+                if !seen.insert(key).inserted { continue }
+                let item = buildQueuedItem(url: u, rowQualityOverride: row.customQualityIndex, rowFolderOverride: row.customFolder)
+                downloadQueue.append(item)
+                added.append(item)
+                appendLog(Loc.f("log.queued_added", Loc.shortQualityLabel(item.qualityIndex), item.folder, item.url))
+            }
+        }
+        if !added.isEmpty {
+            clearAllLinks()
+            syncQueueState()
+        }
+        return added
+    }
+
+    private func enqueueFromAllRowsWithFeedback() {
+        guard !isUpdatingEngine else { return }
+        let hasAnyText = linkRows.contains { !$0.input.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        if !hasAnyText {
+            showWarning(Loc.t("err.need_url"))
+            return
+        }
+        let added = enqueueRowsFromInputs()
+        if added.isEmpty {
+            showWarning(Loc.t("err.no_valid_urls"))
+            return
+        }
+        if activeQueueToken == nil {
+            let waiting = downloadQueue.filter { $0.state == .pending }.count
+            statusLabel.stringValue = Loc.f("status.queued_ready", waiting)
+            statusLabel.textColor = Theme.accent
         }
     }
 
@@ -930,33 +1275,54 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         folderBox.frame = NSRect(x: 18, y: 266, width: max(140, browseBtn.frame.minX - 10 - 18), height: 38)
         curY += settingsH + 8
 
-        // Action card
-        let actionH: CGFloat = 108
+        // Action & Live Queue card
+        let hasQueue = !downloadQueue.isEmpty
+        var visQueueRows = 0
+        var queueListH: CGFloat = 0
+        var actionH: CGFloat = 108
+        if hasQueue {
+            let availForAction = max(180, H - curY - 24 - 12 - 96)
+            let maxRows = max(1, min(3, Int(floor((availForAction - 144) / QueueListView.rowStepHeight))))
+            visQueueRows = min(downloadQueue.count, maxRows)
+            queueListH = CGFloat(visQueueRows) * QueueListView.rowStepHeight - 2
+            actionH = 106 + 34 + queueListH + 8
+        }
+
         actionCard.frame = NSRect(x: padX, y: curY, width: cardW, height: actionH)
         statusLabel.frame = NSRect(x: 18, y: 12, width: inW - 72, height: 18)
         percentLabel.frame = NSRect(x: 18 + inW - 68, y: 12, width: 68, height: 18)
         progressBar.frame = NSRect(x: 18, y: 34, width: inW, height: 14)
 
-        let dlW = downloadBtn.measureWidth(minWidth: 174)
-        let cnW = cancelBtn.measureWidth(minWidth: 100)
-        let opW = openFolderBtn.measureWidth(minWidth: 132)
-        let upW = updateBtn.measureWidth(minWidth: 152)
+        let dlW = downloadBtn.measureWidth(minWidth: 162)
+        let aqW = addQueueBtn.measureWidth(minWidth: 142)
+        let cnW = cancelBtn.measureWidth(minWidth: 94)
+        let opW = openFolderBtn.measureWidth(minWidth: 126)
+        let upW = updateBtn.measureWidth(minWidth: 148)
         downloadBtn.frame = NSRect(x: 18, y: 56, width: dlW, height: 38)
-        cancelBtn.frame = NSRect(x: downloadBtn.frame.maxX + 10, y: 56, width: cnW, height: 38)
-        openFolderBtn.frame = NSRect(x: cancelBtn.frame.maxX + 10, y: 56, width: opW, height: 38)
+        addQueueBtn.frame = NSRect(x: downloadBtn.frame.maxX + 8, y: 56, width: aqW, height: 38)
+        cancelBtn.frame = NSRect(x: addQueueBtn.frame.maxX + 8, y: 56, width: cnW, height: 38)
+        openFolderBtn.frame = NSRect(x: cancelBtn.frame.maxX + 8, y: 56, width: opW, height: 38)
         updateBtn.frame = NSRect(x: 18 + inW - upW, y: 56, width: upW, height: 38)
+
+        if hasQueue {
+            queueDivider.frame = NSRect(x: 18, y: 100, width: inW, height: 10)
+            let cqW = clearQueueBtn.measureWidth(minWidth: 96)
+            queueTitle.frame = NSRect(x: 18, y: 113, width: max(180, inW - cqW - 12), height: 17)
+            clearQueueBtn.frame = NSRect(x: 18 + inW - cqW, y: 110, width: cqW, height: 22)
+            queueListView.frame = NSRect(x: 18, y: 136, width: inW, height: queueListH)
+        }
         curY += actionH + 8
 
         // Log card + Footer
         let footerH: CGFloat = 24
-        let logH = max(104, H - curY - footerH - 12)
+        let logH = max(92, H - curY - footerH - 12)
         logCard.frame = NSRect(x: padX, y: curY, width: cardW, height: logH)
         logTitle.frame = NSRect(x: 18, y: 12, width: 260, height: 18)
         let cpW = copyLogBtn.measureWidth(minWidth: 96)
         copyLogBtn.frame = NSRect(x: 18 + inW - cpW, y: 9, width: cpW, height: 24)
-        logWell.frame = NSRect(x: 18, y: 36, width: inW, height: max(50, logH - 48))
-        logScroll.frame = NSRect(x: 10, y: 8, width: max(40, logWell.bounds.width - 18), height: max(30, logWell.bounds.height - 16))
-        logTextView.frame = NSRect(x: 0, y: 0, width: max(40, logScroll.bounds.width - 14), height: max(30, logScroll.bounds.height))
+        logWell.frame = NSRect(x: 18, y: 36, width: inW, height: max(46, logH - 48))
+        logScroll.frame = NSRect(x: 10, y: 8, width: max(40, logWell.bounds.width - 18), height: max(26, logWell.bounds.height - 16))
+        logTextView.frame = NSRect(x: 0, y: 0, width: max(40, logScroll.bounds.width - 14), height: max(26, logScroll.bounds.height))
         logTextView.textContainer?.containerSize = NSSize(width: max(40, logScroll.bounds.width - 14), height: .greatestFiniteMagnitude)
         curY += logH + 4
 
@@ -965,17 +1331,9 @@ final class MainWindowController: NSObject, NSWindowDelegate {
     }
 
     private func chooseFolder() {
-        let panel = NSOpenPanel()
-        panel.canChooseFiles = false
-        panel.canChooseDirectories = true
-        panel.canCreateDirectories = true
-        panel.allowsMultipleSelection = false
-        panel.message = Loc.t("folder.dialog")
-        if FileManager.default.fileExists(atPath: folderBox.text) {
-            panel.directoryURL = URL(fileURLWithPath: folderBox.text)
-        }
-        if panel.runModal() == .OK, let picked = panel.url?.path {
+        if let picked = pickFolderModal(initialPath: folderBox.text), !picked.isEmpty {
             folderBox.text = picked
+            queueListView.setItems(downloadQueue, defaultFolder: currentMainFolderPath())
             if persistSettings { saveSettings() }
         }
     }
@@ -985,7 +1343,7 @@ final class MainWindowController: NSObject, NSWindowDelegate {
             NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: f)])
             return
         }
-        let dir = folderBox.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? ToolPaths.defaultDownloadsDir : folderBox.text
+        let dir = currentMainFolderPath()
         try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
         NSWorkspace.shared.open(URL(fileURLWithPath: dir))
     }
@@ -1003,69 +1361,70 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         }
     }
 
-    private func setWorking(_ working: Bool) {
-        downloadBtn.isEnabled = !working
-        updateBtn.isEnabled = !working
-        qualityBox.isEnabled = !working
-        formatBox.isEnabled = !working
-        languageBox.isEnabled = !working
-        channelScopeBox.isEnabled = !working
-        replaceTitlePill.isEnabled = !working
-        customNameBox.isEditable = !working
-        folderBox.isEditable = !working
-        browseBtn.isEnabled = !working
-        defaultFolderBtn.isEnabled = !working
-        addLinkBtn.isEnabled = !working
-        for r in linkRows { r.setEditable(!working) }
-        cancelBtn.isEnabled = working
+    private func setEngineUpdateLock(_ locked: Bool) {
+        isUpdatingEngine = locked
+        downloadBtn.isEnabled = !locked
+        addQueueBtn.isEnabled = !locked
+        updateBtn.isEnabled = !locked
+        qualityBox.isEnabled = !locked
+        formatBox.isEnabled = !locked
+        languageBox.isEnabled = !locked
+        channelScopeBox.isEnabled = !locked
+        replaceTitlePill.isEnabled = !locked
+        customNameBox.isEditable = !locked
+        folderBox.isEditable = !locked
+        browseBtn.isEnabled = !locked
+        defaultFolderBtn.isEnabled = !locked
+        addLinkBtn.isEnabled = !locked
+        for r in linkRows { r.setEditable(!locked) }
+        cancelBtn.isEnabled = locked
         syncToggles()
-        if !working { refreshLinksSummary() }
+        if !locked { refreshLinksSummary() }
     }
 
-    private func startDownload() {
-        guard activeToken == nil else { return }
-        let extracted = URLParser.extractUrls(linkRows.map { $0.input.text })
-        if extracted.urls.isEmpty {
-            let alert = NSAlert()
-            alert.alertStyle = .warning
-            alert.messageText = "YTDownload"
-            alert.informativeText = Loc.t("err.need_url")
-            alert.runModal()
+    private func startOrResumeQueue() {
+        guard !isUpdatingEngine else { return }
+        if activeQueueToken != nil {
+            if linkRows.contains(where: { !$0.input.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) {
+                enqueueFromAllRowsWithFeedback()
+            }
             return
         }
 
-        let fmt = selectedFormat
-        let q = max(0, min(4, qualityBox.selectedIndex))
-        let folder = folderBox.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            ? ToolPaths.defaultDownloadsDir
-            : (folderBox.text as NSString).expandingTildeInPath
-        folderBox.text = folder
+        if linkRows.contains(where: { !$0.input.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) {
+            let added = enqueueRowsFromInputs()
+            if added.isEmpty && !downloadQueue.contains(where: { $0.state == .pending }) {
+                showWarning(Loc.t("err.no_valid_urls"))
+                return
+            }
+        }
+
+        if !downloadQueue.contains(where: { $0.state == .pending }) {
+            showWarning(Loc.t("err.need_url"))
+            return
+        }
+
+        folderBox.text = currentMainFolderPath()
         if persistSettings { saveSettings() }
+        processQueue()
+    }
 
-        let req = DownloadRequest(
-            urls: extracted.urls,
-            folder: folder,
-            height: [0, 1080, 720, 480, 0][q],
-            format: fmt,
-            noAudio: !fmt.isAudio && savedNoAudio,
-            forResolve: savedForResolve,
-            compression: activeCompressionMode,
-            channelScope: savedChannelScope,
-            customName: customNameBox.text,
-            replaceTitle: replaceTitlePill.isChecked
-        )
-
-        let token = CancellationToken()
-        activeToken = token
+    private func processQueue() {
+        guard activeQueueToken == nil else { return }
+        let masterToken = CancellationToken()
+        activeQueueToken = masterToken
         hasLogActivity = true
-        logTextView.string = ""
+
         progressBar.barStart = Theme.primaryTop
         progressBar.barEnd = Theme.accent
         progressBar.value = 0
         progressBar.isIndeterminate = true
         statusLabel.textColor = Theme.accent
         percentLabel.stringValue = "…"
-        setWorking(true)
+        downloadBtn.isEnabled = false
+        updateBtn.isEnabled = false
+        cancelBtn.isEnabled = true
+        syncQueueState()
 
         let df = DateFormatter()
         df.dateFormat = "yyyy-MM-dd HH:mm:ss"
@@ -1073,66 +1432,133 @@ final class MainWindowController: NSObject, NSWindowDelegate {
 
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self = self else { return }
-            let engine = DownloadEngine(log: { [weak self] in self?.appendLog($0) }, progress: { [weak self] msg, pct in
-                DispatchQueue.main.async {
-                    guard let self = self else { return }
-                    self.statusLabel.stringValue = msg
-                    if pct >= 0 {
-                        self.progressBar.isIndeterminate = false
-                        self.progressBar.value = pct
-                        self.percentLabel.stringValue = "\(pct)%"
-                    } else {
-                        self.progressBar.isIndeterminate = true
-                        self.percentLabel.stringValue = "…"
+            var completedCount = 0
+            var failedCount = 0
+            var abortedAll = false
+
+            while !masterToken.isCancelled {
+                var nextItem: QueuedDownloadItem?
+                DispatchQueue.main.sync {
+                    nextItem = self.downloadQueue.first(where: { $0.state == .pending })
+                    if let n = nextItem {
+                        n.state = .downloading
+                        n.progressPercent = -1
+                        self.syncQueueState()
                     }
                 }
-            })
-            do {
-                let res = try engine.download(req, token: token)
-                DispatchQueue.main.async {
-                    self.lastSavedFile = res.lastFile
-                    self.progressBar.isIndeterminate = false
-                    self.progressBar.barStart = Theme.rgb(16, 185, 129)
-                    self.progressBar.barEnd = Theme.successText
-                    self.progressBar.value = 100
-                    self.statusLabel.textColor = Theme.successText
-                    self.percentLabel.stringValue = "100%"
-                    self.percentLabel.textColor = Theme.successText
-                    self.activeToken = nil
-                    self.setWorking(false)
+                guard let current = nextItem else { break }
+
+                var reqSnapshot: DownloadRequest!
+                let itemToken = CancellationToken()
+                DispatchQueue.main.sync {
+                    self.currentItemToken = itemToken
+                    reqSnapshot = DownloadRequest(
+                        urls: [current.url],
+                        folder: current.folder,
+                        height: current.effectiveHeight,
+                        format: current.effectiveFormat,
+                        noAudio: current.effectiveNoAudio,
+                        forResolve: current.forResolve,
+                        compression: current.effectiveCompression,
+                        channelScope: current.channelScope,
+                        customName: current.customName,
+                        replaceTitle: current.replaceTitle
+                    )
                 }
-            } catch is CancellationError {
-                DispatchQueue.main.async {
+
+                let engine = DownloadEngine(log: { [weak self] in self?.appendLog($0) }, progress: { [weak self] msg, pct in
+                    DispatchQueue.main.async {
+                        guard let self = self else { return }
+                        current.progressPercent = pct
+                        self.queueListView.needsDisplay = true
+                        let waitingNow = self.downloadQueue.filter { $0.state == .pending }.count
+                        let prefix = waitingNow > 0 ? "[\(waitingNow) queued] " : ""
+                        self.statusLabel.stringValue = prefix + msg
+                        if pct >= 0 {
+                            self.progressBar.isIndeterminate = false
+                            self.progressBar.value = pct
+                            self.percentLabel.stringValue = "\(pct)%"
+                        } else {
+                            self.progressBar.isIndeterminate = true
+                            self.percentLabel.stringValue = "…"
+                        }
+                    }
+                })
+
+                do {
+                    let res = try engine.download(reqSnapshot, token: itemToken)
+                    DispatchQueue.main.sync {
+                        current.savedFile = res.lastFile
+                        self.lastSavedFile = res.lastFile
+                        current.state = .completed
+                        current.progressPercent = 100
+                        completedCount += 1
+                        self.currentItemToken = nil
+                        self.syncQueueState()
+                    }
+                } catch is CancellationError {
+                    DispatchQueue.main.sync {
+                        current.state = .cancelled
+                        self.currentItemToken = nil
+                        if masterToken.isCancelled { abortedAll = true }
+                        self.syncQueueState()
+                    }
+                    if abortedAll { break }
+                } catch {
+                    DispatchQueue.main.sync {
+                        current.state = .failed
+                        current.errorText = error.localizedDescription
+                        failedCount += 1
+                        self.currentItemToken = nil
+                        self.appendLog(Loc.t("log.error_prefix") + error.localizedDescription)
+                        self.syncQueueState()
+                    }
+                }
+            }
+
+            DispatchQueue.main.async {
+                self.activeQueueToken = nil
+                self.currentItemToken = nil
+                self.downloadBtn.isEnabled = true
+                self.updateBtn.isEnabled = true
+                self.cancelBtn.isEnabled = false
+                self.syncQueueState()
+
+                if abortedAll {
                     self.progressBar.isIndeterminate = false
                     self.progressBar.value = 0
                     self.statusLabel.stringValue = Loc.t("status.cancelled")
                     self.statusLabel.textColor = Theme.textSecondary
                     self.percentLabel.stringValue = ""
                     self.appendLog(Loc.t("log.cancelled"))
-                    self.activeToken = nil
-                    self.setWorking(false)
-                }
-            } catch {
-                DispatchQueue.main.async {
+                } else if completedCount > 0 {
+                    let clean = (failedCount == 0)
+                    self.progressBar.isIndeterminate = false
+                    self.progressBar.barStart = clean ? Theme.rgb(16, 185, 129) : Theme.warnText
+                    self.progressBar.barEnd = clean ? Theme.successText : Theme.warnText
+                    self.progressBar.value = 100
+                    self.statusLabel.stringValue = Loc.f("eng.done_summary", Loc.fileCountLabel(completedCount)) +
+                        (failedCount > 0 ? Loc.f("eng.skipped_suffix", failedCount) : "")
+                    self.statusLabel.textColor = clean ? Theme.successText : Theme.warnText
+                    self.percentLabel.stringValue = "100%"
+                    self.percentLabel.textColor = clean ? Theme.successText : Theme.warnText
+                } else if failedCount > 0 {
                     self.progressBar.isIndeterminate = false
                     self.progressBar.barStart = Theme.dangerText
                     self.progressBar.barEnd = Theme.dangerText
                     self.statusLabel.stringValue = Loc.t("status.error")
                     self.statusLabel.textColor = Theme.dangerText
                     self.percentLabel.stringValue = ""
-                    self.appendLog(Loc.t("log.error_prefix") + error.localizedDescription)
-                    self.activeToken = nil
-                    self.setWorking(false)
                 }
             }
         }
     }
 
     private func runEngineUpdate() {
-        guard activeToken == nil && !updateBtn.visualMuted else { return }
+        guard activeQueueToken == nil && !isUpdatingEngine && !updateBtn.visualMuted else { return }
         let token = CancellationToken()
-        activeToken = token
-        setWorking(true)
+        activeQueueToken = token
+        setEngineUpdateLock(true)
         progressBar.isIndeterminate = true
         statusLabel.stringValue = Loc.t("eng.updating")
 
@@ -1149,8 +1575,8 @@ final class MainWindowController: NSObject, NSWindowDelegate {
                     self.statusLabel.stringValue = Loc.t("eng.updated")
                     self.statusLabel.textColor = Theme.successText
                     self.appendLog(Loc.t("log.update_done"))
-                    self.activeToken = nil
-                    self.setWorking(false)
+                    self.activeQueueToken = nil
+                    self.setEngineUpdateLock(false)
                     self.refreshUpdateButton()
                     self.layoutUI()
                 }
@@ -1160,18 +1586,19 @@ final class MainWindowController: NSObject, NSWindowDelegate {
                     self.statusLabel.stringValue = Loc.t("status.error")
                     self.statusLabel.textColor = Theme.dangerText
                     self.appendLog(Loc.t("log.error_prefix") + error.localizedDescription)
-                    self.activeToken = nil
-                    self.setWorking(false)
+                    self.activeQueueToken = nil
+                    self.setEngineUpdateLock(false)
                 }
             }
         }
     }
 
     private func cancelWork() {
-        guard let t = activeToken else { return }
+        guard let master = activeQueueToken else { return }
         cancelBtn.isEnabled = false
         statusLabel.stringValue = Loc.t("status.cancelling")
-        t.cancel()
+        master.cancel()
+        currentItemToken?.cancel()
     }
 
     private func currentSettings() -> AppSettings {
@@ -1236,12 +1663,40 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         compressPresetBox.selectedIndex = 1
         syncToggles()
 
-        if let fd = folderDisplay, !fd.isEmpty { folderBox.text = fd }
+        let baseDisp = (folderDisplay?.isEmpty == false) ? folderDisplay! : "~/Downloads/YTDownload"
+        folderBox.text = baseDisp
         linkRows[0].input.text = "https://www.youtube.com/watch?v=LXb3EKWsInQhttps://youtu.be/jNQXAC9IVRw"
-        _ = addLinkRow("https://www.youtube.com/@jawed", focus: false)
+        let secondRow = addLinkRow("https://www.youtube.com/@jawed", focus: false)
+        secondRow.customQualityIndex = 0
+        secondRow.customFolder = "~/Downloads/B-Roll_4K"
+        secondRow.refreshOverrideVisuals()
         refreshLinksSummary()
 
-        // Pre-seed stream metadata fallback for headless CI datacenter IPs where YouTube rate-limits unauthenticated HTML
+        downloadQueue = [
+            QueuedDownloadItem(
+                id: "demo-1", url: "https://www.youtube.com/watch?v=LXb3EKWsInQ",
+                displayTitle: "COSTA RICA IN 4K 60fps HDR (ULTRA HD)", folder: baseDisp,
+                qualityIndex: 1, videoFormat: .mp4H264, audioFormat: .mp3,
+                noAudio: true, forResolve: true, compression: .balanced, channelScope: .videosOnly,
+                customName: "", replaceTitle: false, state: .downloading
+            ),
+            QueuedDownloadItem(
+                id: "demo-2", url: "https://www.youtube.com/watch?v=aqz-KE-bpKQ",
+                displayTitle: "Big Buck Bunny 60fps 4K — Reference Clip", folder: "~/Downloads/B-Roll_4K",
+                qualityIndex: 0, videoFormat: .mp4H264, audioFormat: .mp3,
+                noAudio: false, forResolve: true, compression: .balanced, channelScope: .videosOnly,
+                customName: "", replaceTitle: false, state: .pending
+            )
+        ]
+        downloadQueue[0].progressPercent = 64
+        syncQueueState()
+        statusLabel.stringValue = "[1 queued] Video 1 · Downloading 64%  ·  18.4 MiB/s"
+        progressBar.isIndeterminate = false
+        progressBar.value = 64
+        percentLabel.stringValue = "64%"
+        percentLabel.textColor = Theme.accent
+
+        // Pre-seed stream metadata fallback for headless CI datacenter IPs
         if activePreviews.count >= 1 {
             if activePreviews[0].durationSeconds == 0 { activePreviews[0].durationSeconds = 314 }
             if activePreviews[0].streams.isEmpty {
@@ -1323,7 +1778,26 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         applySettings(decoded)
         try require(savedCompressEnabled && savedCompressMode == .strong && savedChannelScope == .shortsOnly, "AppSettings v8 round-trip preserves compression and channel scope")
 
-        return ["CoreChecksPassed": 4]
+        // 5. Live download queue per-link folder & quality isolation
+        clearAllLinks()
+        let dirA = "/tmp/QueueA"
+        let dirB = "/tmp/QueueB"
+        linkRows[0].input.text = "https://www.youtube.com/watch?v=jNQXAC9IVRw"
+        linkRows[0].customQualityIndex = 0 // 4K
+        linkRows[0].customFolder = dirA
+        let r2 = addLinkRow("https://www.youtube.com/watch?v=LXb3EKWsInQ", focus: false)
+        r2.customQualityIndex = 4 // Audio only
+        r2.customFolder = dirB
+        let queued = enqueueRowsFromInputs()
+        try require(
+            queued.count == 2 &&
+            queued[0].folder == dirA && queued[0].effectiveHeight == 0 && queued[0].effectiveFormat == .mp4H264 &&
+            queued[1].folder == dirB && queued[1].qualityIndex == 4 && queued[1].effectiveFormat == .mp3 &&
+            linkRows.count == 1 && linkRows[0].input.text.isEmpty,
+            "Queue isolates per-link custom folder and custom quality (4K video + MP3 audio)"
+        )
+
+        return ["CoreChecksPassed": 5]
     }
 }
 

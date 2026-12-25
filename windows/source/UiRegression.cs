@@ -77,7 +77,24 @@ namespace YTDownload
                 !compressBox.Checked && channelScopeBox.SelectedIndex == 0,
                 "v6 -> v8 migration clears legacy 'downloaded' tag and defaults Channel scope to Videos only");
 
-            return new { CoreChecksPassed = 6 };
+            // 5. Live download queue: per-link folder & per-link quality isolation (video + audio-only in separate folders).
+            ClearAllLinks();
+            string dirA = System.IO.Path.Combine(home, "QueueA");
+            string dirB = System.IO.Path.Combine(home, "QueueB");
+            linkRows[0].Input.Text = "https://www.youtube.com/watch?v=jNQXAC9IVRw";
+            linkRows[0].CustomQualityIndex = 0; // Best 4K
+            linkRows[0].CustomFolder = dirA;
+            var row2 = AddLinkRow("https://www.youtube.com/watch?v=LXb3EKWsInQ", false);
+            row2.CustomQualityIndex = 4; // Audio only
+            row2.CustomFolder = dirB;
+            var queued = EnqueueRowsFromInputs();
+            Require(queued.Count == 2 &&
+                queued[0].Folder == dirA && queued[0].EffectiveHeight == 0 && queued[0].EffectiveFormat == ExportFormat.Mp4H264 &&
+                queued[1].Folder == dirB && queued[1].QualityIndex == 4 && queued[1].EffectiveFormat == ExportFormat.Mp3 &&
+                linkRows.Count == 1 && linkRows[0].Input.Text == "",
+                "Queue isolates per-link custom folder and custom quality (4K video + MP3 audio)");
+
+            return new { CoreChecksPassed = 7 };
         }
 
         static void Require(bool condition, string message)

@@ -288,7 +288,13 @@ namespace YTDownload
         readonly TextBox folder;
         readonly ModernProgressBar bar;
         readonly TextBox messages;
-        readonly ModernButton addLink, splitLinks, clearLinks, browse, reset, start, cancel, open, update, copyLog;
+        readonly ModernButton addLink, splitLinks, clearLinks, browse, reset, start, addQueueBtn, cancel, open, update, copyLog;
+        readonly TableLayoutPanel actionGrid;
+        readonly Panel queueDivider;
+        readonly TableLayoutPanel queueHeader;
+        readonly Label queueTitle;
+        readonly ModernButton clearQueueBtn;
+        readonly DownloadQueueView queueView;
 
         readonly ToolTip tips = new ToolTip { InitialDelay = 220, AutoPopDelay = 12000, ShowAlways = true };
         readonly string home = AppDomain.CurrentDomain.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar);
@@ -297,6 +303,10 @@ namespace YTDownload
         readonly object logLock = new object(), progressLock = new object();
         readonly TaskbarProgress taskbar = new TaskbarProgress();
 
+        readonly List<QueuedDownloadItem> downloadQueue = new List<QueuedDownloadItem>();
+        QueuedDownloadItem activeQueueItem;
+        CancellationTokenSource currentItemCts;
+        bool isUpdatingEngine;
         CancellationTokenSource cancellation;
         CancellationTokenSource previewCts;
         List<LinkPreviewItem> activePreviews = new List<LinkPreviewItem>();
@@ -343,9 +353,9 @@ namespace YTDownload
 
             Rectangle workArea = Screen.PrimaryScreen != null && simulatedDpiPercent == 0
                 ? Screen.PrimaryScreen.WorkingArea
-                : new Rectangle(0, 0, S(1920), S(1160));
-            int desiredW = Math.Min(S(956), Math.Max(S(840), workArea.Width - S(48)));
-            int desiredH = Math.Min(S(942), Math.Max(S(740), workArea.Height - S(44)));
+                : new Rectangle(0, 0, S(1920), S(1280));
+            int desiredW = Math.Min(S(968), Math.Max(S(860), workArea.Width - S(48)));
+            int desiredH = Math.Min(S(1038), Math.Max(S(740), workArea.Height - S(32)));
             int minW = Math.Min(S(880), workArea.Width - S(60));
             int minH = Math.Min(S(800), workArea.Height - S(60));
             ClientSize = new Size(desiredW, desiredH);
@@ -394,7 +404,7 @@ namespace YTDownload
             versionPill = new PillBadge {
                 Location = new Point(S(222), S(11)), Font = UiScale.Font(8F, FontStyle.Bold), Height = S(21)
             };
-            versionPill.SetStyle("v3.0", Theme.SoftAccentBg, Theme.SoftAccentBorder, Theme.Accent);
+            versionPill.SetStyle("v3.1", Theme.SoftAccentBg, Theme.SoftAccentBorder, Theme.Accent);
             subtitleLabel = new Label {
                 Font = UiScale.Font(9.5F), ForeColor = Theme.TextSecondary, UseMnemonic = false,
                 Location = new Point(S(60), S(37)), AutoSize = true, BackColor = Theme.Bg
@@ -689,15 +699,17 @@ namespace YTDownload
             reset.CornerRadius = 9;
             reset.Font = UiScale.Font(9.5F, FontStyle.Bold);
             reset.Margin = new Padding(0, S(2), 0, 0);
-            reset.Click += delegate { folder.Text = home; if (persistSettings) SaveSettings(); };
+            reset.Click += delegate { folder.Text = home; queueView.SetItems(downloadQueue, CurrentMainFolderPath()); if (persistSettings) SaveSettings(); };
             browse.Click += delegate {
-                using (var dialog = new FolderBrowserDialog { Description = Loc.T("folder.dialog"), ShowNewFolderButton = true }) {
-                    if (Directory.Exists(folder.Text)) dialog.SelectedPath = folder.Text;
-                    if (dialog.ShowDialog(this) == DialogResult.OK) {
-                        folder.Text = dialog.SelectedPath;
-                        if (persistSettings) SaveSettings();
-                    }
+                string picked = PickFolderDialog(folder.Text);
+                if (picked != null) {
+                    folder.Text = picked;
+                    queueView.SetItems(downloadQueue, CurrentMainFolderPath());
+                    if (persistSettings) SaveSettings();
                 }
+            };
+            folder.TextChanged += delegate {
+                if (queueView != null) queueView.SetItems(downloadQueue, CurrentMainFolderPath());
             };
             var folderRow = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 3, Margin = Padding.Empty, BackColor = Theme.Card };
             folderRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
@@ -711,15 +723,18 @@ namespace YTDownload
             settingsCard.Controls.Add(settingsGrid);
             layout.Controls.Add(settingsCard, 0, 4);
 
-            // ── Row 6: Progress & Controls Card ────────────────────────────────────────
-            var actionCard = new RoundedCard { Dock = DockStyle.Fill, Margin = Padding.Empty, Padding = new Padding(S(18), S(11), S(18), S(13)) };
-            var actionGrid = new TableLayoutPanel {
-                Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 3, Margin = Padding.Empty, BackColor = Theme.Card
+            // ── Row 6: Progress, Controls & Live Download Queue Card ───────────────────
+            var actionCard = new RoundedCard { Dock = DockStyle.Fill, Margin = Padding.Empty, Padding = new Padding(S(18), S(11), S(18), S(12)) };
+            actionGrid = new TableLayoutPanel {
+                Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 6, Margin = Padding.Empty, BackColor = Theme.Card
             };
             actionGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-            actionGrid.RowStyles.Add(new RowStyle(SizeType.Absolute, S(22)));
-            actionGrid.RowStyles.Add(new RowStyle(SizeType.Absolute, S(18)));
-            actionGrid.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+            actionGrid.RowStyles.Add(new RowStyle(SizeType.Absolute, S(22))); // 0: Status + %
+            actionGrid.RowStyles.Add(new RowStyle(SizeType.Absolute, S(18))); // 1: Progress bar
+            actionGrid.RowStyles.Add(new RowStyle(SizeType.Absolute, S(43))); // 2: Action buttons
+            actionGrid.RowStyles.Add(new RowStyle(SizeType.Absolute, 0));     // 3: Queue divider
+            actionGrid.RowStyles.Add(new RowStyle(SizeType.Absolute, 0));     // 4: Queue header
+            actionGrid.RowStyles.Add(new RowStyle(SizeType.Percent, 100));    // 5: Queue list
 
             var statusRow = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, Margin = Padding.Empty, BackColor = Theme.Card };
             statusRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
@@ -740,33 +755,62 @@ namespace YTDownload
             bar.Margin = new Padding(0, S(4), 0, S(6));
             actionGrid.Controls.Add(bar, 0, 1);
 
-            var btnRow = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 4, Margin = new Padding(0, S(4), 0, 0), BackColor = Theme.Card };
+            var btnRow = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 5, Margin = new Padding(0, S(3), 0, 0), BackColor = Theme.Card };
+            btnRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             btnRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             btnRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             btnRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             btnRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
 
-            start = MakeBtn(ButtonVariant.Primary, S(168), S(38), true);
+            start = MakeBtn(ButtonVariant.Primary, S(162), S(38), true);
             start.CornerRadius = 9;
             start.DrawDownloadIcon = true;
-            cancel = MakeBtn(ButtonVariant.Secondary, S(104), S(38), false);
+            addQueueBtn = MakeBtn(ButtonVariant.SoftAccent, S(148), S(38), true);
+            addQueueBtn.CornerRadius = 9;
+            cancel = MakeBtn(ButtonVariant.Secondary, S(98), S(38), false);
             cancel.CornerRadius = 9;
             cancel.Enabled = false;
-            open = MakeBtn(ButtonVariant.Secondary, S(138), S(38), false);
+            open = MakeBtn(ButtonVariant.Secondary, S(132), S(38), false);
             open.CornerRadius = 9;
-            update = MakeBtn(ButtonVariant.Secondary, S(152), S(38), false);
+            update = MakeBtn(ButtonVariant.Secondary, S(148), S(38), false);
             update.CornerRadius = 9;
             update.DrawCheckWhenMuted = true;
             update.Anchor = AnchorStyles.Top | AnchorStyles.Right;
             update.Margin = Padding.Empty;
 
             btnRow.Controls.Add(start, 0, 0);
-            btnRow.Controls.Add(cancel, 1, 0);
-            btnRow.Controls.Add(open, 2, 0);
-            btnRow.Controls.Add(update, 3, 0);
+            btnRow.Controls.Add(addQueueBtn, 1, 0);
+            btnRow.Controls.Add(cancel, 2, 0);
+            btnRow.Controls.Add(open, 3, 0);
+            btnRow.Controls.Add(update, 4, 0);
             actionGrid.Controls.Add(btnRow, 0, 2);
 
-            start.Click += async delegate { await StartDownload(); };
+            queueDivider = MakeDivider();
+            queueDivider.Visible = false;
+            actionGrid.Controls.Add(queueDivider, 0, 3);
+
+            queueHeader = new TableLayoutPanel {
+                Dock = DockStyle.Fill, ColumnCount = 2, Margin = Padding.Empty, BackColor = Theme.Card, Visible = false
+            };
+            queueHeader.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            queueHeader.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            queueTitle = SectionTitle();
+            clearQueueBtn = MakeBtn(ButtonVariant.Ghost, S(120), S(22), false);
+            clearQueueBtn.Font = UiScale.Font(8.2F);
+            clearQueueBtn.Margin = Padding.Empty;
+            clearQueueBtn.Click += delegate { ClearNonActiveQueueItems(); };
+            queueHeader.Controls.Add(queueTitle, 0, 0);
+            queueHeader.Controls.Add(clearQueueBtn, 1, 0);
+            actionGrid.Controls.Add(queueHeader, 0, 4);
+
+            queueView = new DownloadQueueView { Dock = DockStyle.Fill, Margin = new Padding(0, S(2), 0, 0), Visible = false };
+            queueView.QualityClicked += OnQueueItemQualityClicked;
+            queueView.FolderClicked += OnQueueItemFolderClicked;
+            queueView.RemoveClicked += OnQueueItemRemoveClicked;
+            actionGrid.Controls.Add(queueView, 0, 5);
+
+            start.Click += async delegate { await StartOrResumeQueue(); };
+            addQueueBtn.Click += delegate { EnqueueFromAllRowsWithFeedback(); };
             cancel.Click += delegate { CancelWork(); };
             open.Click += delegate { OpenFolder(); };
             update.Click += async delegate { await UpdateEngine(); };
@@ -844,15 +888,17 @@ namespace YTDownload
                 BeginBackgroundGpuProbe();
             };
 
+            Resize += delegate { SyncQueueLayout(); };
+
             DragEnter += delegate(object sender, DragEventArgs e) {
-                if (cancellation == null && e.Data != null &&
+                if (!isUpdatingEngine && e.Data != null &&
                     (e.Data.GetDataPresent(DataFormats.UnicodeText) || e.Data.GetDataPresent(DataFormats.Text)))
                     e.Effect = DragDropEffects.Copy;
                 else
                     e.Effect = DragDropEffects.None;
             };
             DragDrop += delegate(object sender, DragEventArgs e) {
-                if (cancellation != null || e.Data == null) return;
+                if (isUpdatingEngine || e.Data == null) return;
                 string dropped = e.Data.GetDataPresent(DataFormats.UnicodeText)
                     ? e.Data.GetData(DataFormats.UnicodeText) as string
                     : e.Data.GetData(DataFormats.Text) as string;
@@ -1157,13 +1203,13 @@ namespace YTDownload
             bool isAudioFmt = (quality.SelectedIndex == 4) || (format.SelectedItem != null && Engine.IsAudio(SelectedFormat));
             updatingToggles = true;
             try {
-                noAudioBox.Enabled = cancellation == null && !isAudioFmt;
+                noAudioBox.Enabled = !isUpdatingEngine && !isAudioFmt;
                 noAudioBox.Checked = !isAudioFmt && savedNoAudio;
-                resolveBox.Enabled = cancellation == null;
+                resolveBox.Enabled = !isUpdatingEngine;
                 resolveBox.Checked = savedForResolve;
-                compressBox.Enabled = cancellation == null && !isAudioFmt;
+                compressBox.Enabled = !isUpdatingEngine && !isAudioFmt;
                 compressBox.Checked = !isAudioFmt && savedCompressEnabled;
-                compressPreset.Enabled = cancellation == null && !isAudioFmt && savedCompressEnabled;
+                compressPreset.Enabled = !isUpdatingEngine && !isAudioFmt && savedCompressEnabled;
             } finally {
                 updatingToggles = false;
             }
@@ -1227,6 +1273,9 @@ namespace YTDownload
             browse.Text = Loc.T("btn.browse");
             reset.Text = Loc.T("btn.default");
             start.Text = Loc.T("btn.download");
+            addQueueBtn.Text = Loc.T("btn.add_queue");
+            tips.SetToolTip(addQueueBtn, Loc.T("tip.add_queue"));
+            clearQueueBtn.Text = Loc.T("btn.clear_queue");
             cancel.Text = Loc.T("btn.cancel");
             open.Text = Loc.T("btn.open_folder");
             copyLog.Text = Loc.T("btn.copy_log");
@@ -1238,14 +1287,18 @@ namespace YTDownload
             clearLinks.Width = MeasureButtonWidth(clearLinks, S(82));
             browse.Width = MeasureButtonWidth(browse, S(122)) + S(20);
             reset.Width = MeasureButtonWidth(reset, S(120)) + S(6);
-            start.Width = MeasureButtonWidth(start, S(152)) + S(22);
-            cancel.Width = MeasureButtonWidth(cancel, S(94));
-            open.Width = MeasureButtonWidth(open, S(128));
+            start.Width = MeasureButtonWidth(start, S(148)) + S(20);
+            addQueueBtn.Width = MeasureButtonWidth(addQueueBtn, S(138));
+            clearQueueBtn.Width = MeasureButtonWidth(clearQueueBtn, S(96));
+            cancel.Width = MeasureButtonWidth(cancel, S(90));
+            open.Width = MeasureButtonWidth(open, S(122));
             copyLog.Width = MeasureButtonWidth(copyLog, S(96));
 
             foreach (var row in linkRows) row.ApplyLanguage();
             previewStrip.Invalidate();
             SyncLinkRowsLayout();
+            RefreshQueueHeaderText();
+            if (queueView != null) queueView.Invalidate();
 
             if (!hasLogActivity) {
                 messages.Text = Loc.T("log.welcome");
@@ -1290,9 +1343,10 @@ namespace YTDownload
 
         internal void RemoveOrClearLinkRow(LinkRow row)
         {
-            if (cancellation != null) return;
+            if (isUpdatingEngine) return;
             if (linkRows.Count <= 1) {
                 row.Input.Clear();
+                row.ResetOverrides();
                 row.Input.Focus();
                 RefreshLinksSummary();
                 return;
@@ -1315,7 +1369,7 @@ namespace YTDownload
 
         void RemoveSingleUrlFromInputs(string targetUrl)
         {
-            if (cancellation != null || String.IsNullOrEmpty(targetUrl)) return;
+            if (isUpdatingEngine || String.IsNullOrEmpty(targetUrl)) return;
             var all = Engine.ExtractUrls(linkRows.Select(r => r.Input.Text)).Urls
                 .Where(u => !String.Equals(u, targetUrl, StringComparison.OrdinalIgnoreCase)).ToList();
             if (all.Count == 0) {
@@ -1350,7 +1404,7 @@ namespace YTDownload
 
         internal void ClearAllLinks()
         {
-            if (cancellation != null) return;
+            if (isUpdatingEngine) return;
             linksHost.SuspendLayout();
             try {
                 while (linkRows.Count > 1) {
@@ -1360,6 +1414,7 @@ namespace YTDownload
                     last.Container.Dispose();
                 }
                 linkRows[0].Input.Clear();
+                linkRows[0].ResetOverrides();
                 SyncLinkRowsLayout();
             } finally {
                 linksHost.ResumeLayout(true);
@@ -1370,7 +1425,7 @@ namespace YTDownload
 
         internal void SplitLinksAcrossRows()
         {
-            if (cancellation != null) return;
+            if (isUpdatingEngine) return;
             var extracted = Engine.ExtractUrls(linkRows.Select(r => r.Input.Text));
             if (extracted.Urls.Count == 0) return;
             linksHost.SuspendLayout();
@@ -1412,6 +1467,7 @@ namespace YTDownload
             bool scrolling = linkRows.Count > maxVisible;
             linksHost.AutoScroll = scrolling;
             if (!scrolling) linksHost.AutoScrollPosition = Point.Empty;
+            SyncQueueLayout();
         }
 
         internal void RefreshLinksSummary()
@@ -1464,7 +1520,7 @@ namespace YTDownload
             previewDebounceTimer.Stop();
             if (activePreviews.Any(p => !p.Loaded)) previewDebounceTimer.Start();
 
-            if (cancellation == null) {
+            if (!isUpdatingEngine) {
                 splitLinks.Enabled = anyRowHasMultiple || messySingleRow;
                 clearLinks.Enabled = hasAnyText || linkRows.Count > 1;
             }
@@ -1482,6 +1538,7 @@ namespace YTDownload
                     if (!IsDisposed) {
                         previewStrip.Invalidate();
                         UpdateEstimatedSizeSummary();
+                        SyncQueueTitlesFromPreviews();
                     }
                 });
             });
@@ -1505,8 +1562,53 @@ namespace YTDownload
                 compressPreset.SelectedIndex = 1; // Balanced (~60% smaller, same resolution)
             }
             linkRows[0].Input.Text = "https://www.youtube.com/watch?v=LXb3EKWsInQhttps://youtu.be/jNQXAC9IVRw";
-            AddLinkRow(enableCompressDemo ? "https://www.youtube.com/@jawed" : "https://www.youtube.com/shorts/Shl_L-iR150", false);
+            var secondRow = AddLinkRow(enableCompressDemo ? "https://www.youtube.com/@jawed" : "https://www.youtube.com/shorts/Shl_L-iR150", false);
             RefreshLinksSummary();
+            if (enableCompressDemo) {
+                string baseDir = CurrentMainFolderPath();
+                string parentDir = Path.GetDirectoryName(baseDir) ?? "C:\\Downloads";
+                string customDir = Path.Combine(parentDir, "B-Roll_4K");
+                secondRow.CustomQualityIndex = 0;
+                secondRow.CustomFolder = customDir;
+                secondRow.RefreshOverrideVisuals();
+
+                downloadQueue.Clear();
+                downloadQueue.Add(new QueuedDownloadItem {
+                    Id = "demo-1",
+                    Url = "https://www.youtube.com/watch?v=LXb3EKWsInQ",
+                    DisplayTitle = "COSTA RICA IN 4K 60fps HDR (ULTRA HD)",
+                    Folder = baseDir,
+                    QualityIndex = 1,
+                    VideoFormat = ExportFormat.Mp4H264,
+                    AudioFormat = ExportFormat.Mp3,
+                    NoAudio = true,
+                    ForResolve = true,
+                    Compression = CompressionMode.Balanced,
+                    ChannelScope = ChannelTabScope.VideosOnly,
+                    State = QueueItemState.Downloading,
+                    ProgressPercent = 64
+                });
+                downloadQueue.Add(new QueuedDownloadItem {
+                    Id = "demo-2",
+                    Url = "https://www.youtube.com/watch?v=aqz-KE-bpKQ",
+                    DisplayTitle = "Big Buck Bunny 60fps 4K — Reference Clip",
+                    Folder = customDir,
+                    QualityIndex = 0,
+                    VideoFormat = ExportFormat.Mp4H264,
+                    AudioFormat = ExportFormat.Mp3,
+                    NoAudio = false,
+                    ForResolve = true,
+                    Compression = CompressionMode.Balanced,
+                    ChannelScope = ChannelTabScope.VideosOnly,
+                    State = QueueItemState.Pending
+                });
+                SyncQueueLayout();
+                status.Text = "[1 queued] Video 1 · Downloading 64%  ·  18.4 MiB/s";
+                bar.Indeterminate = false;
+                bar.Value = 64;
+                percentLabel.Text = "64%";
+                percentLabel.ForeColor = Theme.Accent;
+            }
             previewDebounceTimer.Stop();
             TriggerPreviewFetch();
         }
@@ -1529,7 +1631,7 @@ namespace YTDownload
 
         void UpdateHint()
         {
-            format.Enabled = cancellation == null;
+            format.Enabled = !isUpdatingEngine;
             SyncFormatTogglesState();
             if (format.SelectedItem == null) return;
             var selected = SelectedFormat;
@@ -1564,45 +1666,398 @@ namespace YTDownload
 
         Engine NewEngine() { return new Engine(Path.Combine(home, "tools"), Log, Progress); }
 
-        async Task StartDownload()
+        internal string CurrentMainFolderPath()
+        {
+            return String.IsNullOrWhiteSpace(folder.Text)
+                ? home
+                : Path.GetFullPath(Environment.ExpandEnvironmentVariables(folder.Text.Trim().Trim('"')));
+        }
+
+        internal string PickFolderDialog(string initialFolder)
+        {
+            using (var dialog = new FolderBrowserDialog { Description = Loc.T("folder.dialog"), ShowNewFolderButton = true }) {
+                if (!String.IsNullOrWhiteSpace(initialFolder) && Directory.Exists(initialFolder))
+                    dialog.SelectedPath = initialFolder;
+                else if (Directory.Exists(folder.Text))
+                    dialog.SelectedPath = folder.Text;
+                return dialog.ShowDialog(this) == DialogResult.OK ? dialog.SelectedPath : null;
+            }
+        }
+
+        void RefreshQueueHeaderText()
+        {
+            if (queueTitle == null) return;
+            int active = downloadQueue.Count(q => q.State == QueueItemState.Downloading);
+            int waiting = downloadQueue.Count(q => q.State == QueueItemState.Pending);
+            int done = downloadQueue.Count(q => q.State == QueueItemState.Completed);
+            if (active > 0) queueTitle.Text = Loc.F("queue.header_active", active, waiting);
+            else if (waiting > 0) queueTitle.Text = Loc.F("queue.header_waiting", waiting);
+            else queueTitle.Text = Loc.F("queue.header_done", done);
+        }
+
+        void SyncQueueTitlesFromPreviews()
+        {
+            bool changed = false;
+            for (int i = 0; i < downloadQueue.Count; i++) {
+                var q = downloadQueue[i];
+                var prev = LinkPreviewService.GetOrCreatePlaceholder(q.Url, q.ChannelScope);
+                if (prev != null && prev.Loaded && !String.IsNullOrWhiteSpace(prev.Title) && q.DisplayTitle != prev.Title) {
+                    q.DisplayTitle = prev.Title;
+                    changed = true;
+                }
+            }
+            if (changed && queueView != null) queueView.Invalidate();
+        }
+
+        void SyncQueueLayout()
+        {
+            if (actionGrid == null || queueView == null) return;
+            bool hasItems = downloadQueue.Count > 0;
+            queueDivider.Visible = hasItems;
+            queueHeader.Visible = hasItems;
+            queueView.Visible = hasItems;
+
+            string mainDir = home;
+            try { mainDir = CurrentMainFolderPath(); } catch { }
+            queueView.SetItems(downloadQueue, mainDir);
+            RefreshQueueHeaderText();
+
+            if (!hasItems) {
+                actionGrid.RowStyles[3].Height = 0;
+                actionGrid.RowStyles[4].Height = 0;
+                layout.RowStyles[6].Height = S(108);
+            } else {
+                int otherFixed = S(62) + (int)layout.RowStyles[2].Height + S(312) + S(24) + S(32) + S(24);
+                int maxActionH = Math.Max(S(180), ClientSize.Height - otherFixed - S(82));
+                int maxRowsBySpace = Math.Max(1, Math.Min(3, (maxActionH - S(140)) / DownloadQueueView.RowStepHeight));
+                int visRows = Math.Min(downloadQueue.Count, maxRowsBySpace);
+
+                actionGrid.RowStyles[3].Height = S(10);
+                actionGrid.RowStyles[4].Height = S(22);
+                // Exact fit for visRows * RowStepHeight with zero partial peek of next row
+                layout.RowStyles[6].Height = S(108) + S(32) + visRows * DownloadQueueView.RowStepHeight;
+            }
+
+            bool runningQueue = cancellation != null && !isUpdatingEngine;
+            addQueueBtn.Variant = runningQueue ? ButtonVariant.Primary : ButtonVariant.SoftAccent;
+            AcceptButton = runningQueue ? addQueueBtn : start;
+            clearQueueBtn.Enabled = downloadQueue.Any(q => q.State != QueueItemState.Downloading);
+        }
+
+        void ClearNonActiveQueueItems()
+        {
+            downloadQueue.RemoveAll(q => q.State != QueueItemState.Downloading);
+            SyncQueueLayout();
+            if (cancellation == null && !downloadQueue.Any(q => q.State == QueueItemState.Pending)) {
+                status.Text = Loc.T("status.ready");
+                status.ForeColor = Theme.Accent;
+            }
+        }
+
+        void OnQueueItemQualityClicked(QueuedDownloadItem item, Rectangle anchorRect)
+        {
+            if (item == null || item.State != QueueItemState.Pending) return;
+            var opts = new[] { Loc.T("q.best"), Loc.T("q.1080"), Loc.T("q.720"), Loc.T("q.480"), Loc.T("q.audio") };
+            DarkMenuPopup.Show(queueView, anchorRect, opts, item.QualityIndex, delegate(int picked) {
+                item.QualityIndex = Math.Max(0, Math.Min(4, picked));
+                queueView.Invalidate();
+            });
+        }
+
+        void OnQueueItemFolderClicked(QueuedDownloadItem item, Rectangle anchorRect)
+        {
+            if (item == null) return;
+            if (item.State == QueueItemState.Completed) {
+                try {
+                    if (!String.IsNullOrEmpty(item.SavedFile) && File.Exists(item.SavedFile)) {
+                        Process.Start(new ProcessStartInfo("explorer.exe", "/select," + Runner.Quote(item.SavedFile)) { UseShellExecute = false });
+                    } else if (Directory.Exists(item.Folder)) {
+                        Process.Start(new ProcessStartInfo("explorer.exe", Runner.Quote(item.Folder)) { UseShellExecute = false });
+                    }
+                } catch { }
+                return;
+            }
+            if (item.State != QueueItemState.Pending) return;
+            string picked = PickFolderDialog(item.Folder);
+            if (!String.IsNullOrWhiteSpace(picked)) {
+                item.Folder = picked;
+                queueView.Invalidate();
+            }
+        }
+
+        void OnQueueItemRemoveClicked(QueuedDownloadItem item)
+        {
+            if (item == null) return;
+            if (item.State == QueueItemState.Downloading) {
+                if (currentItemCts != null && !currentItemCts.IsCancellationRequested) {
+                    try { currentItemCts.Cancel(); } catch { }
+                }
+                return;
+            }
+            downloadQueue.Remove(item);
+            SyncQueueLayout();
+        }
+
+        QueuedDownloadItem BuildQueuedItem(string targetUrl, int rowQualityOverride, string rowFolderOverride)
+        {
+            int qIdx = rowQualityOverride >= 0 ? rowQualityOverride : Math.Max(0, Math.Min(4, quality.SelectedIndex));
+            string targetDir = !String.IsNullOrWhiteSpace(rowFolderOverride) ? rowFolderOverride : CurrentMainFolderPath();
+            if (targetDir.Length > 140) throw new ArgumentException(Loc.T("err.folder_long"));
+
+            ExportFormat curFmt = format.SelectedItem != null ? SelectedFormat : ExportFormat.Mp4H264;
+            ExportFormat vidFmt = Engine.IsAudio(curFmt) ? savedVideoModeFormat : curFmt;
+            ExportFormat audFmt = Engine.IsAudio(curFmt) ? curFmt : savedAudioOnlyFormat;
+            if (qIdx != 4 && Engine.IsAudio(curFmt) && rowQualityOverride < 0) qIdx = 4;
+
+            var ph = LinkPreviewService.GetOrCreatePlaceholder(targetUrl, savedChannelScope);
+            string dispTitle = (ph != null && ph.Loaded && !String.IsNullOrWhiteSpace(ph.Title)) ? ph.Title : "";
+
+            var item = new QueuedDownloadItem {
+                Id = Guid.NewGuid().ToString("N"),
+                Url = targetUrl,
+                DisplayTitle = dispTitle,
+                Folder = targetDir,
+                QualityIndex = qIdx,
+                VideoFormat = vidFmt,
+                AudioFormat = audFmt,
+                NoAudio = savedNoAudio,
+                ForResolve = savedForResolve,
+                Compression = (!savedCompressEnabled) ? CompressionMode.None : savedCompressPreset,
+                ChannelScope = savedChannelScope,
+                CustomName = customNameInput.Text,
+                ReplaceTitle = replaceTitleBox.Checked,
+                State = QueueItemState.Pending
+            };
+
+            if (ph != null && !ph.Loaded && !ph.Scanning) {
+                LinkPreviewService.FetchBatchAsync(new List<LinkPreviewItem> { ph }, CancellationToken.None, delegate {
+                    Ui(delegate { if (!IsDisposed) SyncQueueTitlesFromPreviews(); });
+                });
+            }
+            return item;
+        }
+
+        internal void EnqueueSingleRow(LinkRow row)
+        {
+            if (isUpdatingEngine || row == null) return;
+            var extracted = Engine.ExtractUrls(row.Input.Text);
+            if (extracted.Urls.Count == 0) {
+                string trimmed = (row.Input.Text ?? "").Trim();
+                if (trimmed.Length == 0) { Report(Loc.T("err.need_url")); return; }
+                try { Engine.ValidateUrl(trimmed); } catch (Exception ex) { Report(ex.Message); return; }
+                Report(Loc.T("err.no_valid_urls"));
+                return;
+            }
+            try {
+                for (int i = 0; i < extracted.Urls.Count; i++) {
+                    var item = BuildQueuedItem(extracted.Urls[i], row.CustomQualityIndex, row.CustomFolder);
+                    downloadQueue.Add(item);
+                    Log(Loc.F("log.queued_added", Loc.ShortQualityLabel(item.QualityIndex), item.Folder, item.Url));
+                }
+            } catch (Exception ex) { Report(ex.Message); return; }
+
+            RemoveOrClearLinkRow(row);
+            SyncQueueLayout();
+            if (cancellation == null) {
+                int waiting = downloadQueue.Count(q => q.State == QueueItemState.Pending);
+                status.Text = Loc.F("status.queued_ready", waiting);
+                status.ForeColor = Theme.Accent;
+            }
+        }
+
+        internal IList<QueuedDownloadItem> EnqueueRowsFromInputs()
+        {
+            var added = new List<QueuedDownloadItem>();
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            for (int r = 0; r < linkRows.Count; r++) {
+                var row = linkRows[r];
+                var extracted = Engine.ExtractUrls(row.Input.Text);
+                for (int i = 0; i < extracted.Urls.Count; i++) {
+                    string u = extracted.Urls[i];
+                    if (!seen.Add(u)) continue;
+                    var item = BuildQueuedItem(u, row.CustomQualityIndex, row.CustomFolder);
+                    downloadQueue.Add(item);
+                    added.Add(item);
+                    Log(Loc.F("log.queued_added", Loc.ShortQualityLabel(item.QualityIndex), item.Folder, item.Url));
+                }
+            }
+            if (added.Count > 0) {
+                ClearAllLinks();
+                SyncQueueLayout();
+            }
+            return added;
+        }
+
+        void EnqueueFromAllRowsWithFeedback()
+        {
+            if (isUpdatingEngine) return;
+            bool hasAnyText = linkRows.Any(r => !String.IsNullOrWhiteSpace(r.Input.Text));
+            if (!hasAnyText) { Report(Loc.T("err.need_url")); return; }
+            try {
+                var added = EnqueueRowsFromInputs();
+                if (added.Count == 0) { Report(Loc.T("err.no_valid_urls")); return; }
+                if (cancellation == null) {
+                    int waiting = downloadQueue.Count(q => q.State == QueueItemState.Pending);
+                    status.Text = Loc.F("status.queued_ready", waiting);
+                    status.ForeColor = Theme.Accent;
+                }
+            } catch (Exception ex) { Report(ex.Message); }
+        }
+
+        async Task StartOrResumeQueue()
+        {
+            if (isUpdatingEngine) return;
+            if (cancellation != null) {
+                // If already running, clicking Download with pasted links enqueues them right into the active queue!
+                if (linkRows.Any(r => !String.IsNullOrWhiteSpace(r.Input.Text)))
+                    EnqueueFromAllRowsWithFeedback();
+                return;
+            }
+
+            try {
+                NewEngine().CheckTools();
+                if (linkRows.Any(r => !String.IsNullOrWhiteSpace(r.Input.Text))) {
+                    var added = EnqueueRowsFromInputs();
+                    if (added.Count == 0 && !downloadQueue.Any(q => q.State == QueueItemState.Pending)) {
+                        CreateRequest(); // triggers exact validation error message
+                    }
+                }
+            } catch (Exception ex) { Report(ex.Message); return; }
+
+            if (!downloadQueue.Any(q => q.State == QueueItemState.Pending)) {
+                Report(Loc.T("err.need_url"));
+                return;
+            }
+
+            folder.Text = CurrentMainFolderPath();
+            if (persistSettings) SaveSettings();
+            await ProcessQueueAsync();
+        }
+
+        async Task ProcessQueueAsync()
         {
             if (cancellation != null) return;
-            DownloadRequest request;
+            hasLogActivity = true;
+            cancellation = new CancellationTokenSource();
+            status.ForeColor = Theme.Accent;
+            percentLabel.ForeColor = Theme.TextSecondary;
+            percentLabel.Text = "…";
+            bar.BarColorStart = Theme.PrimaryTop;
+            bar.BarColorEnd = Theme.Accent;
+            bar.Value = 0;
+            bar.Indeterminate = true;
+            lastProgress = DateTime.MinValue;
+
+            start.Enabled = false;
+            update.Enabled = false;
+            cancel.Enabled = true;
+            SyncQueueLayout();
+            taskbar.SetState(this, TaskbarProgressState.Indeterminate);
+            Log(Loc.F("log.start", DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture)));
+
+            int completedThisSession = 0;
+            int failedThisSession = 0;
+            bool abortedAll = false;
+
             try {
-                request = CreateRequest();
-                NewEngine().CheckTools();
-            } catch (Exception ex) { Report(ex.Message); return; }
-            folder.Text = request.Folder;
-            if (persistSettings) SaveSettings();
-            lastFile = null;
-            BeginWork();
-            try {
-                var result = await Task.Run(() => NewEngine().Download(request, cancellation.Token));
-                lastFile = result.LastFile;
-                bool clean = result.Skipped == 0;
-                status.ForeColor = clean ? Theme.SuccessText : Theme.WarnText;
-                bar.Indeterminate = false;
-                bar.BarColorStart = clean ? Color.FromArgb(16, 185, 129) : Color.FromArgb(245, 158, 11);
-                bar.BarColorEnd = clean ? Theme.SuccessText : Theme.WarnText;
-                bar.Value = 100;
-                percentLabel.Text = "100%";
-                percentLabel.ForeColor = clean ? Theme.SuccessText : Theme.WarnText;
-                taskbar.SetState(this, clean ? TaskbarProgressState.NoProgress : TaskbarProgressState.Paused);
-                if (!clean) taskbar.SetValue(this, 100, 100);
-            } catch (OperationCanceledException) {
-                status.Text = Loc.T("status.cancelled");
-                status.ForeColor = Theme.TextSecondary;
-                bar.Indeterminate = false; bar.Value = 0;
-                percentLabel.Text = "";
-                taskbar.SetState(this, TaskbarProgressState.NoProgress);
-                Log(Loc.T("log.cancelled"));
-            } catch (Exception ex) {
-                bar.Indeterminate = false;
-                bar.BarColorStart = Theme.DangerText; bar.BarColorEnd = Theme.DangerText;
-                taskbar.SetState(this, TaskbarProgressState.Error);
-                taskbar.SetValue(this, 100, 100);
-                Report(FriendlyError(ex));
-            } finally { EndWork(); }
+                while (!cancellation.IsCancellationRequested) {
+                    var next = downloadQueue.FirstOrDefault(q => q.State == QueueItemState.Pending);
+                    if (next == null) break;
+
+                    activeQueueItem = next;
+                    next.State = QueueItemState.Downloading;
+                    next.ProgressPercent = -1;
+                    SyncQueueLayout();
+
+                    var itemReq = new DownloadRequest {
+                        Url = next.Url,
+                        Urls = new List<string> { next.Url },
+                        Folder = next.Folder,
+                        Height = next.EffectiveHeight,
+                        Format = next.EffectiveFormat,
+                        NoAudio = next.EffectiveNoAudio,
+                        ForResolve = next.ForResolve,
+                        Compression = next.EffectiveCompression,
+                        ChannelScope = next.ChannelScope,
+                        CustomName = next.CustomName,
+                        ReplaceTitle = next.ReplaceTitle
+                    };
+
+                    using (currentItemCts = CancellationTokenSource.CreateLinkedTokenSource(cancellation.Token)) {
+                        var itemToken = currentItemCts.Token;
+                        try {
+                            var engine = new Engine(Path.Combine(home, "tools"), Log, delegate(string msg, int pct) {
+                                int waitingNow = downloadQueue.Count(q => q.State == QueueItemState.Pending);
+                                string prefix = waitingNow > 0 ? ("[" + waitingNow + " queued] ") : "";
+                                next.ProgressPercent = pct;
+                                Ui(delegate { if (queueView != null && !IsDisposed) queueView.Invalidate(); });
+                                Progress(prefix + msg, pct);
+                            });
+                            var result = await Task.Run(() => engine.Download(itemReq, itemToken));
+                            next.SavedFile = result.LastFile;
+                            lastFile = result.LastFile;
+                            next.State = QueueItemState.Completed;
+                            next.ProgressPercent = 100;
+                            completedThisSession++;
+                        } catch (OperationCanceledException) {
+                            if (cancellation.IsCancellationRequested) {
+                                next.State = QueueItemState.Cancelled;
+                                abortedAll = true;
+                                break;
+                            } else {
+                                // Only this single item was skipped via its × button
+                                next.State = QueueItemState.Cancelled;
+                                Log("Skipped active item: " + next.Url);
+                            }
+                        } catch (Exception ex) {
+                            next.State = QueueItemState.Failed;
+                            next.ErrorText = FriendlyError(ex);
+                            failedThisSession++;
+                            Log(Loc.T("log.error_prefix") + next.ErrorText);
+                        } finally {
+                            activeQueueItem = null;
+                        }
+                    }
+                    currentItemCts = null;
+                    SyncQueueLayout();
+                }
+
+                if (abortedAll) {
+                    status.Text = Loc.T("status.cancelled");
+                    status.ForeColor = Theme.TextSecondary;
+                    bar.Indeterminate = false; bar.Value = 0;
+                    percentLabel.Text = "";
+                    taskbar.SetState(this, TaskbarProgressState.NoProgress);
+                    Log(Loc.T("log.cancelled"));
+                } else if (completedThisSession > 0) {
+                    bool clean = failedThisSession == 0;
+                    status.Text = Loc.F("eng.done_summary", Loc.FileCountLabel(completedThisSession)) +
+                        (failedThisSession > 0 ? Loc.F("eng.skipped_suffix", failedThisSession) : "");
+                    status.ForeColor = clean ? Theme.SuccessText : Theme.WarnText;
+                    bar.Indeterminate = false;
+                    bar.BarColorStart = clean ? Color.FromArgb(16, 185, 129) : Color.FromArgb(245, 158, 11);
+                    bar.BarColorEnd = clean ? Theme.SuccessText : Theme.WarnText;
+                    bar.Value = 100;
+                    percentLabel.Text = "100%";
+                    percentLabel.ForeColor = clean ? Theme.SuccessText : Theme.WarnText;
+                    taskbar.SetState(this, clean ? TaskbarProgressState.NoProgress : TaskbarProgressState.Paused);
+                } else if (failedThisSession > 0) {
+                    bar.Indeterminate = false;
+                    bar.BarColorStart = Theme.DangerText; bar.BarColorEnd = Theme.DangerText;
+                    taskbar.SetState(this, TaskbarProgressState.Error);
+                    var lastFailed = downloadQueue.LastOrDefault(q => q.State == QueueItemState.Failed);
+                    Report(lastFailed != null && !String.IsNullOrEmpty(lastFailed.ErrorText) ? lastFailed.ErrorText : Loc.T("status.error"));
+                }
+            } finally {
+                if (cancellation != null) { cancellation.Dispose(); cancellation = null; }
+                activeQueueItem = null;
+                currentItemCts = null;
+                start.Enabled = true;
+                update.Enabled = true;
+                cancel.Enabled = false;
+                SyncQueueLayout();
+                if (closeWhenDone) Close();
+            }
         }
 
         internal DownloadRequest CreateRequest()
@@ -1639,7 +2094,8 @@ namespace YTDownload
 
         async Task UpdateEngine()
         {
-            if (cancellation != null || update.VisualMuted) return;
+            if (cancellation != null || isUpdatingEngine || update.VisualMuted) return;
+            isUpdatingEngine = true;
             BeginWork();
             try {
                 await Task.Run(() => NewEngine().Update(cancellation.Token));
@@ -1670,6 +2126,7 @@ namespace YTDownload
                 taskbar.SetState(this, TaskbarProgressState.Error);
                 Report(FriendlyError(ex));
             } finally {
+                isUpdatingEngine = false;
                 EndWork();
                 RefreshUpdateButtonAppearance();
             }
@@ -1714,7 +2171,7 @@ namespace YTDownload
             bar.Indeterminate = true;
             lastProgress = DateTime.MinValue;
 
-            start.Enabled = update.Enabled = quality.Enabled = format.Enabled =
+            start.Enabled = addQueueBtn.Enabled = update.Enabled = quality.Enabled = format.Enabled =
                 noAudioBox.Enabled = resolveBox.Enabled = compressBox.Enabled = compressPreset.Enabled = replaceTitleBox.Enabled =
                 languageBox.Enabled = browse.Enabled = reset.Enabled = false;
             customNameFrame.SetLocked(true);
@@ -1727,14 +2184,15 @@ namespace YTDownload
 
         void EndWork()
         {
-            cancellation.Dispose(); cancellation = null;
-            start.Enabled = update.Enabled = quality.Enabled = replaceTitleBox.Enabled =
+            if (cancellation != null) { cancellation.Dispose(); cancellation = null; }
+            start.Enabled = addQueueBtn.Enabled = update.Enabled = quality.Enabled = replaceTitleBox.Enabled =
                 languageBox.Enabled = browse.Enabled = reset.Enabled = true;
             customNameFrame.SetLocked(false);
             folderFrame.SetLocked(false);
             SetLinksEditable(true);
             cancel.Enabled = false;
             UpdateHint();
+            SyncQueueLayout();
             if (closeWhenDone) Close();
         }
 
@@ -1754,13 +2212,15 @@ namespace YTDownload
         void Log(string message)
         {
             if (String.IsNullOrWhiteSpace(message)) return;
-            lock (logLock) {
-                try {
-                    string logs = Path.Combine(home, "logs"); Directory.CreateDirectory(logs);
-                    string file = Path.Combine(logs, "last-run.log");
-                    if (File.Exists(file) && new FileInfo(file).Length > 2 * 1024 * 1024) File.WriteAllText(file, "");
-                    File.AppendAllText(file, DateTime.Now.ToString("HH:mm:ss") + " " + message + Environment.NewLine, Encoding.UTF8);
-                } catch { }
+            if (persistSettings) {
+                lock (logLock) {
+                    try {
+                        string logs = Path.Combine(home, "logs"); Directory.CreateDirectory(logs);
+                        string file = Path.Combine(logs, "last-run.log");
+                        if (File.Exists(file) && new FileInfo(file).Length > 2 * 1024 * 1024) File.WriteAllText(file, "");
+                        File.AppendAllText(file, DateTime.Now.ToString("HH:mm:ss") + " " + message + Environment.NewLine, Encoding.UTF8);
+                    } catch { }
+                }
             }
             Ui(delegate {
                 hasLogActivity = true;
@@ -1960,21 +2420,32 @@ namespace YTDownload
 
         internal sealed class LinkRow
         {
+            readonly MainWindow owner;
             public readonly TableLayoutPanel Container;
             public readonly PillBadge NumberBadge;
             public readonly RoundedInputFrame InputFrame;
             public readonly SmartUrlBox Input;
             public readonly ModernButton PasteButton;
+            public readonly ModernButton QualityButton;
+            public readonly ModernButton FolderButton;
+            public readonly ModernButton QueueButton;
             public readonly ModernButton RemoveButton;
+
+            public int CustomQualityIndex = -1; // -1 = Auto (inherit main Quality), 0..4 = per-link override
+            public string CustomFolder = "";
 
             public LinkRow(MainWindow owner, string initialText)
             {
+                this.owner = owner;
                 Container = new TableLayoutPanel {
-                    Dock = DockStyle.Top, Height = S(44), ColumnCount = 4, RowCount = 1,
+                    Dock = DockStyle.Top, Height = S(44), ColumnCount = 7, RowCount = 1,
                     Margin = Padding.Empty, Padding = new Padding(0, 0, 0, S(8)), BackColor = Theme.Card
                 };
                 Container.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 0));
                 Container.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+                Container.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+                Container.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+                Container.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
                 Container.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
                 Container.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
                 Container.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
@@ -2002,8 +2473,8 @@ namespace YTDownload
 
                 PasteButton = new ModernButton {
                     Variant = ButtonVariant.Secondary, Text = Loc.T("btn.paste"),
-                    Width = S(88), Height = S(36), Margin = new Padding(S(8), 0, 0, 0),
-                    Font = UiScale.Font(9F)
+                    Width = S(78), Height = S(36), Margin = new Padding(S(6), 0, 0, 0),
+                    Font = UiScale.Font(8.8F)
                 };
                 PasteButton.Click += delegate {
                     try {
@@ -2011,9 +2482,63 @@ namespace YTDownload
                     } catch (Exception ex) { owner.Report(ex.Message); }
                 };
 
+                // Small Button 1: Per-link Quality selector (Auto / 4K / 1080p / 720p / 480p / Audio)
+                QualityButton = new ModernButton {
+                    Variant = ButtonVariant.Secondary, Text = Loc.ShortQualityLabel(-1),
+                    Width = S(70), Height = S(36), Margin = new Padding(S(5), 0, 0, 0),
+                    Font = UiScale.Font(8.5F, FontStyle.Bold), DrawChevron = true
+                };
+                QualityButton.Click += delegate {
+                    var opts = new[] {
+                        Loc.T("q.menu_auto"), Loc.T("q.best"), Loc.T("q.1080"), Loc.T("q.720"), Loc.T("q.480"), Loc.T("q.audio")
+                    };
+                    DarkMenuPopup.Show(Container, QualityButton.Bounds, opts, CustomQualityIndex + 1, delegate(int picked) {
+                        CustomQualityIndex = picked - 1;
+                        RefreshOverrideVisuals();
+                    });
+                };
+
+                // Small Button 2: Per-link Custom Save Folder picker
+                FolderButton = new ModernButton {
+                    Variant = ButtonVariant.Secondary, Text = "",
+                    Width = S(36), Height = S(36), Margin = new Padding(S(5), 0, 0, 0),
+                    DrawFolderIcon = true
+                };
+                FolderButton.Click += delegate {
+                    if (String.IsNullOrWhiteSpace(CustomFolder)) {
+                        string picked = owner.PickFolderDialog(owner.CurrentMainFolderPath());
+                        if (!String.IsNullOrWhiteSpace(picked)) {
+                            CustomFolder = picked;
+                            RefreshOverrideVisuals();
+                        }
+                    } else {
+                        var opts = new[] {
+                            Loc.T("folder.menu_pick"),
+                            Loc.F("folder.menu_reset", owner.CurrentMainFolderPath())
+                        };
+                        DarkMenuPopup.Show(Container, FolderButton.Bounds, opts, 0, delegate(int idx) {
+                            if (idx == 0) {
+                                string picked = owner.PickFolderDialog(CustomFolder);
+                                if (!String.IsNullOrWhiteSpace(picked)) CustomFolder = picked;
+                            } else {
+                                CustomFolder = "";
+                            }
+                            RefreshOverrideVisuals();
+                        });
+                    }
+                };
+
+                // Small Button 3: Add this row directly to Live Queue (+ Queue)
+                QueueButton = new ModernButton {
+                    Variant = ButtonVariant.SoftAccent, Text = Loc.T("btn.row_queue"),
+                    Width = S(84), Height = S(36), Margin = new Padding(S(5), 0, 0, 0),
+                    Font = UiScale.Font(8.6F, FontStyle.Bold)
+                };
+                QueueButton.Click += delegate { owner.EnqueueSingleRow(this); };
+
                 RemoveButton = new ModernButton {
                     Variant = ButtonVariant.DangerIcon, Text = "×",
-                    Width = S(36), Height = S(36), Margin = new Padding(S(6), 0, 0, 0),
+                    Width = S(34), Height = S(36), Margin = new Padding(S(5), 0, 0, 0),
                     Font = UiScale.Font(12F, FontStyle.Bold)
                 };
                 RemoveButton.Click += delegate { owner.RemoveOrClearLinkRow(this); };
@@ -2021,15 +2546,45 @@ namespace YTDownload
                 Container.Controls.Add(NumberBadge, 0, 0);
                 Container.Controls.Add(InputFrame, 1, 0);
                 Container.Controls.Add(PasteButton, 2, 0);
-                Container.Controls.Add(RemoveButton, 3, 0);
+                Container.Controls.Add(QualityButton, 3, 0);
+                Container.Controls.Add(FolderButton, 4, 0);
+                Container.Controls.Add(QueueButton, 5, 0);
+                Container.Controls.Add(RemoveButton, 6, 0);
+                RefreshOverrideVisuals();
+            }
+
+            public void ResetOverrides()
+            {
+                CustomQualityIndex = -1;
+                CustomFolder = "";
+                RefreshOverrideVisuals();
+            }
+
+            public void RefreshOverrideVisuals()
+            {
+                QualityButton.Text = Loc.ShortQualityLabel(CustomQualityIndex);
+                QualityButton.Variant = CustomQualityIndex >= 0 ? ButtonVariant.SoftAccent : ButtonVariant.Secondary;
+                Size qSz = TextRenderer.MeasureText(QualityButton.Text, QualityButton.Font, Size.Empty, TextFormatFlags.NoPadding | TextFormatFlags.SingleLine);
+                QualityButton.Width = Math.Max(S(68), qSz.Width + S(28));
+
+                bool hasFolder = !String.IsNullOrWhiteSpace(CustomFolder);
+                FolderButton.Variant = hasFolder ? ButtonVariant.SoftAccent : ButtonVariant.Secondary;
+                owner.tips.SetToolTip(QualityButton, Loc.T("tip.row_quality"));
+                owner.tips.SetToolTip(FolderButton, hasFolder ? Loc.F("tip.row_folder_set", CustomFolder) : Loc.T("tip.row_folder"));
+                owner.tips.SetToolTip(QueueButton, Loc.T("tip.row_queue"));
             }
 
             public void ApplyLanguage()
             {
                 Input.Placeholder = Loc.T("links.placeholder");
                 PasteButton.Text = Loc.T("btn.paste");
-                Size sz = TextRenderer.MeasureText(PasteButton.Text, PasteButton.Font, Size.Empty, TextFormatFlags.NoPadding | TextFormatFlags.SingleLine);
-                PasteButton.Width = Math.Max(S(86), sz.Width + S(24));
+                Size pSz = TextRenderer.MeasureText(PasteButton.Text, PasteButton.Font, Size.Empty, TextFormatFlags.NoPadding | TextFormatFlags.SingleLine);
+                PasteButton.Width = Math.Max(S(74), pSz.Width + S(20));
+
+                QueueButton.Text = Loc.T("btn.row_queue");
+                Size qSz = TextRenderer.MeasureText(QueueButton.Text, QueueButton.Font, Size.Empty, TextFormatFlags.NoPadding | TextFormatFlags.SingleLine);
+                QueueButton.Width = Math.Max(S(80), qSz.Width + S(20));
+                RefreshOverrideVisuals();
             }
 
             public void UpdateIndex(int number, bool showNumber)
@@ -2045,7 +2600,7 @@ namespace YTDownload
             public void SetEnabled(bool enabled)
             {
                 InputFrame.SetLocked(!enabled);
-                PasteButton.Enabled = RemoveButton.Enabled = enabled;
+                PasteButton.Enabled = QualityButton.Enabled = FolderButton.Enabled = QueueButton.Enabled = RemoveButton.Enabled = enabled;
             }
         }
     }

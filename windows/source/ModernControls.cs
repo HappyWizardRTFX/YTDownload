@@ -358,6 +358,7 @@ namespace YTDownload
         public int CornerRadius = 8;
         public bool DrawDownloadIcon;
         public bool DrawFolderIcon;
+        public bool DrawChevron;
         public bool DrawCheckWhenMuted;
         bool visualMuted;
         bool hovered, pressed;
@@ -472,10 +473,11 @@ namespace YTDownload
             }
 
             if (DrawDownloadIcon) {
-                Size textSize = TextRenderer.MeasureText(e.Graphics, Text, Font, Size.Empty, TextFormatFlags.NoPadding);
-                int iconSize = UiScale.S(12), gap = UiScale.S(7);
+                bool hasText = !String.IsNullOrEmpty(Text);
+                Size textSize = hasText ? TextRenderer.MeasureText(e.Graphics, Text, Font, Size.Empty, TextFormatFlags.NoPadding) : Size.Empty;
+                int iconSize = UiScale.S(12), gap = hasText ? UiScale.S(7) : 0;
                 int totalW = iconSize + gap + textSize.Width;
-                int startX = Math.Max(UiScale.S(10), (Width - totalW) / 2);
+                int startX = Math.Max(UiScale.S(6), (Width - totalW) / 2);
                 int cy = Height / 2;
                 using (var pen = new Pen(textCol, Math.Max(1.45F, 1.45F * UiScale.Factor))) {
                     pen.StartCap = pen.EndCap = LineCap.Round;
@@ -485,16 +487,22 @@ namespace YTDownload
                     e.Graphics.DrawLines(pen, new[] { new Point(ix - UiScale.S(3), cy - UiScale.S(1)), new Point(ix, cy + UiScale.S(2)), new Point(ix + UiScale.S(3), cy - UiScale.S(1)) });
                     e.Graphics.DrawLine(pen, ix - UiScale.S(4), cy + UiScale.S(5), ix + UiScale.S(4), cy + UiScale.S(5));
                 }
-                var textRect = new Rectangle(startX + iconSize + gap, 0, Math.Max(0, Width - (startX + iconSize + gap) - UiScale.S(6)), Height);
-                TextRenderer.DrawText(e.Graphics, Text, Font, textRect, textCol,
-                    TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+                if (hasText) {
+                    var textRect = new Rectangle(startX + iconSize + gap, 0, Math.Max(0, Width - (startX + iconSize + gap) - UiScale.S(6)), Height);
+                    TextRenderer.DrawText(e.Graphics, Text, Font, textRect, textCol,
+                        TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+                }
             } else if (DrawFolderIcon) {
-                Size textSize = TextRenderer.MeasureText(e.Graphics, Text, Font, Size.Empty, TextFormatFlags.NoPadding);
-                int iconW = UiScale.S(14), gap = UiScale.S(7);
+                bool hasText = !String.IsNullOrEmpty(Text);
+                Size textSize = hasText ? TextRenderer.MeasureText(e.Graphics, Text, Font, Size.Empty, TextFormatFlags.NoPadding) : Size.Empty;
+                int iconW = UiScale.S(13), gap = hasText ? UiScale.S(7) : 0;
                 int totalW = iconW + gap + textSize.Width;
-                int startX = Math.Max(UiScale.S(10), (Width - totalW) / 2);
+                int startX = hasText ? Math.Max(UiScale.S(10), (Width - totalW) / 2) : (Width - iconW) / 2;
                 int cy = Height / 2;
-                using (var pen = new Pen(Color.FromArgb(147, 197, 253), Math.Max(1.4F, 1.35F * UiScale.Factor))) {
+                Color folderStroke = !Enabled ? Theme.TextDisabled
+                    : Variant == ButtonVariant.SoftAccent ? Theme.Accent
+                    : Color.FromArgb(147, 197, 253);
+                using (var pen = new Pen(folderStroke, Math.Max(1.4F, 1.35F * UiScale.Factor))) {
                     pen.StartCap = pen.EndCap = LineCap.Round;
                     pen.LineJoin = LineJoin.Round;
                     int x0 = startX, y0 = cy - UiScale.S(4), w = UiScale.S(13), h = UiScale.S(9);
@@ -509,9 +517,23 @@ namespace YTDownload
                         new Point(x0, y0 + UiScale.S(2))
                     });
                 }
-                var textRect = new Rectangle(startX + iconW + gap, 0, Math.Max(0, Width - (startX + iconW + gap) - UiScale.S(6)), Height);
+                if (hasText) {
+                    var textRect = new Rectangle(startX + iconW + gap, 0, Math.Max(0, Width - (startX + iconW + gap) - UiScale.S(6)), Height);
+                    TextRenderer.DrawText(e.Graphics, Text, Font, textRect, textCol,
+                        TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+                }
+            } else if (DrawChevron) {
+                var textRect = new Rectangle(UiScale.S(9), 0, Math.Max(0, Width - UiScale.S(26)), Height);
                 TextRenderer.DrawText(e.Graphics, Text, Font, textRect, textCol,
-                    TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+                    TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
+                float cx = Width - UiScale.S(12), cy = Height / 2F;
+                float arm = 2.8F * UiScale.Factor, drop = 1.5F * UiScale.Factor;
+                Color chevCol = !Enabled ? Theme.TextDisabled : (Variant == ButtonVariant.SoftAccent ? Theme.Accent : Theme.TextSecondary);
+                using (var pen = new Pen(chevCol, Math.Max(1.3F, 1.25F * UiScale.Factor))) {
+                    pen.StartCap = pen.EndCap = LineCap.Round;
+                    pen.LineJoin = LineJoin.Round;
+                    e.Graphics.DrawLines(pen, new[] { new PointF(cx - arm, cy - drop), new PointF(cx, cy + drop), new PointF(cx + arm, cy - drop) });
+                }
             } else if (visualMuted && DrawCheckWhenMuted) {
                 Size textSize = TextRenderer.MeasureText(e.Graphics, Text, Font, Size.Empty, TextFormatFlags.NoPadding);
                 int iconW = UiScale.S(12), gap = UiScale.S(6);
@@ -1251,6 +1273,518 @@ namespace YTDownload
             [PreserveSig] void MarkFullscreenWindow(IntPtr hwnd, [MarshalAs(UnmanagedType.Bool)] bool fFullscreen);
             [PreserveSig] void SetProgressValue(IntPtr hwnd, ulong ullCompleted, ulong ullTotal);
             [PreserveSig] void SetProgressState(IntPtr hwnd, TaskbarProgressState tbpFlags);
+        }
+    }
+
+    internal sealed class DarkMenuPopup : Form
+    {
+        readonly int rowH = UiScale.S(32);
+        readonly int pad = UiScale.S(5);
+        readonly IList<string> items;
+        readonly int selectedIdx;
+        readonly Action<int> onPick;
+        int hoverIdx;
+        bool closing;
+
+        DarkMenuPopup(IList<string> options, int selectedIndex, Font font, int minWidth, Action<int> callback)
+        {
+            items = options;
+            selectedIdx = selectedIndex;
+            hoverIdx = selectedIndex;
+            onPick = callback;
+            FormBorderStyle = FormBorderStyle.None;
+            ShowInTaskbar = false;
+            StartPosition = FormStartPosition.Manual;
+            TopMost = true;
+            BackColor = Theme.ComboPopupBg;
+            Font = font;
+            DoubleBuffered = true;
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint, true);
+
+            int maxTextW = Math.Max(UiScale.S(140), minWidth);
+            for (int i = 0; i < items.Count; i++) {
+                Size sz = TextRenderer.MeasureText(items[i], Font, Size.Empty, TextFormatFlags.NoPadding | TextFormatFlags.SingleLine);
+                maxTextW = Math.Max(maxTextW, sz.Width + UiScale.S(46));
+            }
+            Size = new Size(maxTextW, pad * 2 + items.Count * rowH);
+        }
+
+        public static void Show(Control anchor, Rectangle anchorBounds, IList<string> options, int selectedIndex, Action<int> onSelected)
+        {
+            if (anchor == null || anchor.IsDisposed || options == null || options.Count == 0) return;
+            var popup = new DarkMenuPopup(options, selectedIndex, UiScale.Font(9.2F), anchorBounds.Width, onSelected);
+            Point screenBelow = anchor.PointToScreen(new Point(anchorBounds.Left, anchorBounds.Bottom + UiScale.S(3)));
+            Point screenAbove = anchor.PointToScreen(new Point(anchorBounds.Left, anchorBounds.Top - popup.Height - UiScale.S(3)));
+            Rectangle area = Screen.FromControl(anchor).WorkingArea;
+            Point pos = screenBelow;
+            if (pos.Y + popup.Height > area.Bottom && screenAbove.Y >= area.Top) pos.Y = screenAbove.Y;
+            if (pos.X + popup.Width > area.Right) pos.X = Math.Max(area.Left, area.Right - popup.Width);
+            popup.Location = pos;
+            popup.Show();
+        }
+
+        protected override CreateParams CreateParams
+        {
+            get {
+                var cp = base.CreateParams;
+                cp.ClassStyle |= 0x00020000;
+                return cp;
+            }
+        }
+
+        void SafeClose()
+        {
+            if (closing) return;
+            closing = true;
+            try { Hide(); Dispose(); } catch { }
+        }
+
+        protected override void OnDeactivate(EventArgs e)
+        {
+            base.OnDeactivate(e);
+            SafeClose();
+        }
+
+        protected override void OnMouseMove(MouseEventArgs e)
+        {
+            base.OnMouseMove(e);
+            int idx = (e.Y - pad) / rowH;
+            if (idx < 0 || idx >= items.Count) idx = -1;
+            if (hoverIdx != idx) { hoverIdx = idx; Invalidate(); }
+        }
+
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            base.OnMouseDown(e);
+            if (e.Button != MouseButtons.Left) return;
+            int idx = (e.Y - pad) / rowH;
+            if (idx >= 0 && idx < items.Count) {
+                var cb = onPick;
+                SafeClose();
+                if (cb != null) cb(idx);
+            }
+        }
+
+        protected override void OnKeyDown(KeyEventArgs e)
+        {
+            base.OnKeyDown(e);
+            if (e.KeyCode == Keys.Escape) { SafeClose(); e.Handled = true; }
+            else if (e.KeyCode == Keys.Up && hoverIdx > 0) { hoverIdx--; Invalidate(); e.Handled = true; }
+            else if (e.KeyCode == Keys.Down && hoverIdx < items.Count - 1) { hoverIdx++; Invalidate(); e.Handled = true; }
+            else if (e.KeyCode == Keys.Enter || e.KeyCode == Keys.Space) {
+                int picked = hoverIdx;
+                var cb = onPick;
+                SafeClose();
+                if (picked >= 0 && picked < items.Count && cb != null) cb(picked);
+                e.Handled = true;
+            }
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+            using (var bg = new SolidBrush(Theme.ComboPopupBg)) e.Graphics.FillRectangle(bg, ClientRectangle);
+
+            for (int i = 0; i < items.Count; i++) {
+                var rowRect = new Rectangle(pad, pad + i * rowH, Width - pad * 2, rowH);
+                bool isHover = i == hoverIdx;
+                bool isSelected = i == selectedIdx;
+                if (isHover || isSelected) {
+                    using (var path = Theme.RoundedRect(rowRect, UiScale.S(6)))
+                    using (var fill = new SolidBrush(isHover ? Theme.ComboPopupHover : Theme.ComboPopupSelected))
+                        e.Graphics.FillPath(fill, path);
+                }
+                var textRect = new Rectangle(rowRect.X + UiScale.S(10), rowRect.Y, rowRect.Width - UiScale.S(32), rowRect.Height);
+                TextRenderer.DrawText(e.Graphics, items[i], Font, textRect,
+                    isSelected || isHover ? Color.White : Theme.TextPrimary,
+                    TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
+
+                if (isSelected) {
+                    int cx = rowRect.Right - UiScale.S(14), cy = rowRect.Y + rowRect.Height / 2;
+                    using (var pen = new Pen(Theme.Accent, Math.Max(1.8F, 1.75F * UiScale.Factor))) {
+                        pen.StartCap = pen.EndCap = LineCap.Round;
+                        pen.LineJoin = LineJoin.Round;
+                        e.Graphics.DrawLines(pen, new[] {
+                            new Point(cx - UiScale.S(4), cy),
+                            new Point(cx - UiScale.S(1), cy + UiScale.S(3)),
+                            new Point(cx + UiScale.S(5), cy - UiScale.S(3))
+                        });
+                    }
+                }
+            }
+
+            using (var border = new Pen(Theme.ComboPopupBorder, 1F))
+                e.Graphics.DrawRectangle(border, 0, 0, Width - 1, Height - 1);
+        }
+    }
+
+    internal enum QueueItemState
+    {
+        Pending,
+        Downloading,
+        Completed,
+        Failed,
+        Cancelled
+    }
+
+    internal sealed class QueuedDownloadItem
+    {
+        public string Id;
+        public string Url;
+        public string DisplayTitle;
+        public string Folder;
+        public int QualityIndex; // 0=Best 4K/8K, 1=1080p, 2=720p, 3=480p, 4=Audio only
+        public ExportFormat VideoFormat;
+        public ExportFormat AudioFormat;
+        public bool NoAudio;
+        public bool ForResolve;
+        public CompressionMode Compression;
+        public ChannelTabScope ChannelScope;
+        public string CustomName;
+        public bool ReplaceTitle;
+        public QueueItemState State;
+        public int ProgressPercent = -1;
+        public string SavedFile;
+        public string ErrorText;
+
+        public ExportFormat EffectiveFormat
+        {
+            get { return QualityIndex == 4 ? AudioFormat : VideoFormat; }
+        }
+
+        public int EffectiveHeight
+        {
+            get { return new[] { 0, 1080, 720, 480, 0 }[Math.Max(0, Math.Min(4, QualityIndex))]; }
+        }
+
+        public bool EffectiveNoAudio
+        {
+            get { return !Engine.IsAudio(EffectiveFormat) && NoAudio; }
+        }
+
+        public CompressionMode EffectiveCompression
+        {
+            get { return Engine.IsAudio(EffectiveFormat) ? CompressionMode.None : Compression; }
+        }
+    }
+
+    internal sealed class DownloadQueueView : Control
+    {
+        public static int RowStepHeight { get { return UiScale.S(34); } }
+        readonly int rowH = UiScale.S(30);
+        readonly int rowGap = UiScale.S(4);
+
+        readonly List<QueuedDownloadItem> items = new List<QueuedDownloadItem>();
+        readonly Font titleFont = UiScale.Font(8.7F, FontStyle.Bold);
+        readonly Font pillFont = UiScale.Font(7.6F, FontStyle.Bold);
+        readonly Font btnFont = UiScale.Font(8.0F, FontStyle.Bold);
+        readonly ToolTip tip = new ToolTip { InitialDelay = 220, AutoPopDelay = 10000 };
+
+        int scrollY;
+        int hoverRow = -1;
+        int hoverZone = 0; // 0=row, 1=quality, 2=folder, 3=remove
+        string defaultFolder = "";
+        string lastTip = "";
+
+        public event Action<QueuedDownloadItem, Rectangle> QualityClicked;
+        public event Action<QueuedDownloadItem, Rectangle> FolderClicked;
+        public event Action<QueuedDownloadItem> RemoveClicked;
+
+        public DownloadQueueView()
+        {
+            DoubleBuffered = true;
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
+            BackColor = Theme.Card;
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing) { titleFont.Dispose(); pillFont.Dispose(); btnFont.Dispose(); tip.Dispose(); }
+            base.Dispose(disposing);
+        }
+
+        public void SetItems(IList<QueuedDownloadItem> source, string currentDefaultFolder)
+        {
+            defaultFolder = currentDefaultFolder ?? "";
+            items.Clear();
+            if (source != null) items.AddRange(source);
+            ClampScroll();
+            Invalidate();
+        }
+
+        int MaxScroll
+        {
+            get {
+                int contentH = items.Count * (rowH + rowGap);
+                return Math.Max(0, contentH - Height);
+            }
+        }
+
+        void ClampScroll()
+        {
+            if (scrollY > MaxScroll) scrollY = MaxScroll;
+            if (scrollY < 0) scrollY = 0;
+        }
+
+        protected override void OnResize(EventArgs e)
+        {
+            base.OnResize(e);
+            ClampScroll();
+        }
+
+        protected override void OnMouseWheel(MouseEventArgs e)
+        {
+            base.OnMouseWheel(e);
+            if (MaxScroll <= 0) return;
+            scrollY -= Math.Sign(e.Delta) * (rowH + rowGap);
+            ClampScroll();
+            Invalidate();
+        }
+
+        Rectangle RowRect(int idx)
+        {
+            return new Rectangle(0, idx * (rowH + rowGap) - scrollY, Math.Max(40, Width - 1), rowH);
+        }
+
+        static Rectangle RemoveRect(Rectangle row)
+        {
+            int s = UiScale.S(22);
+            return new Rectangle(row.Right - s - UiScale.S(5), row.Y + (row.Height - s) / 2, s, s);
+        }
+
+        static Rectangle FolderRect(Rectangle row)
+        {
+            var rem = RemoveRect(row);
+            int w = UiScale.S(122), h = UiScale.S(22);
+            return new Rectangle(rem.Left - w - UiScale.S(5), row.Y + (row.Height - h) / 2, w, h);
+        }
+
+        static Rectangle QualityRect(Rectangle row)
+        {
+            var fld = FolderRect(row);
+            int w = UiScale.S(68), h = UiScale.S(22);
+            return new Rectangle(fld.Left - w - UiScale.S(5), row.Y + (row.Height - h) / 2, w, h);
+        }
+
+        static string FolderLeaf(string path)
+        {
+            if (String.IsNullOrWhiteSpace(path)) return "Folder";
+            string trimmed = path.TrimEnd('\\', '/');
+            int slash = trimmed.LastIndexOfAny(new[] { '\\', '/' });
+            string leaf = slash >= 0 ? trimmed.Substring(slash + 1) : trimmed;
+            return leaf.Length > 0 ? leaf : trimmed;
+        }
+
+        bool IsCustomFolder(QueuedDownloadItem it)
+        {
+            if (String.IsNullOrWhiteSpace(it.Folder) || String.IsNullOrWhiteSpace(defaultFolder)) return false;
+            return !String.Equals(it.Folder.TrimEnd('\\', '/'), defaultFolder.TrimEnd('\\', '/'), StringComparison.OrdinalIgnoreCase);
+        }
+
+        protected override void OnMouseMove(MouseEventArgs e)
+        {
+            base.OnMouseMove(e);
+            int rIdx = -1, zone = 0;
+            for (int i = 0; i < items.Count; i++) {
+                var rr = RowRect(i);
+                if (rr.Contains(e.Location)) {
+                    rIdx = i;
+                    var it = items[i];
+                    if (RemoveRect(rr).Contains(e.Location)) zone = 3;
+                    else if ((it.State == QueueItemState.Pending || it.State == QueueItemState.Completed) && FolderRect(rr).Contains(e.Location)) zone = 2;
+                    else if (it.State == QueueItemState.Pending && QualityRect(rr).Contains(e.Location)) zone = 1;
+                    break;
+                }
+            }
+            if (rIdx != hoverRow || zone != hoverZone) {
+                hoverRow = rIdx;
+                hoverZone = zone;
+                Cursor = zone > 0 ? Cursors.Hand : Cursors.Default;
+                string nextTip = "";
+                if (rIdx >= 0) {
+                    var it = items[rIdx];
+                    if (zone == 1) nextTip = Loc.T("tip.queue_quality");
+                    else if (zone == 2) nextTip = Loc.F(it.State == QueueItemState.Completed ? "tip.queue_folder_open" : "tip.queue_folder", it.Folder);
+                    else if (zone == 3) nextTip = Loc.T(it.State == QueueItemState.Downloading ? "tip.queue_skip" : "tip.queue_remove");
+                    else nextTip = (String.IsNullOrEmpty(it.DisplayTitle) ? it.Url : it.DisplayTitle + "\r\n" + it.Url) + "\r\n→ " + it.Folder;
+                }
+                if (nextTip != lastTip) {
+                    lastTip = nextTip;
+                    tip.SetToolTip(this, nextTip);
+                }
+                Invalidate();
+            }
+        }
+
+        protected override void OnMouseLeave(EventArgs e)
+        {
+            base.OnMouseLeave(e);
+            if (hoverRow >= 0 || hoverZone != 0) {
+                hoverRow = -1;
+                hoverZone = 0;
+                Cursor = Cursors.Default;
+                Invalidate();
+            }
+        }
+
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            base.OnMouseDown(e);
+            if (e.Button != MouseButtons.Left || hoverRow < 0 || hoverRow >= items.Count) return;
+            var it = items[hoverRow];
+            var rr = RowRect(hoverRow);
+            if (hoverZone == 1 && it.State == QueueItemState.Pending) {
+                if (QualityClicked != null) QualityClicked(it, QualityRect(rr));
+            } else if (hoverZone == 2 && (it.State == QueueItemState.Pending || it.State == QueueItemState.Completed)) {
+                if (FolderClicked != null) FolderClicked(it, FolderRect(rr));
+            } else if (hoverZone == 3) {
+                if (RemoveClicked != null) RemoveClicked(it);
+            }
+        }
+
+        protected override void OnPaintBackground(PaintEventArgs pevent)
+        {
+            Color parentBg = Parent != null ? Parent.BackColor : Theme.Card;
+            using (var bg = new SolidBrush(parentBg)) pevent.Graphics.FillRectangle(bg, ClientRectangle);
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            OnPaintBackground(e);
+            e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+
+            for (int i = 0; i < items.Count; i++) {
+                var row = RowRect(i);
+                if (row.Bottom < 0 || row.Top > Height) continue;
+                var it = items[i];
+                bool isRowHover = i == hoverRow;
+
+                Color rowFill = it.State == QueueItemState.Downloading ? Color.FromArgb(18, 30, 52)
+                    : isRowHover ? Color.FromArgb(17, 23, 37)
+                    : Theme.InputBg;
+                Color rowBorder = it.State == QueueItemState.Downloading ? Theme.SoftAccentBorder
+                    : isRowHover ? Theme.InputBorderHover
+                    : Theme.InputBorder;
+
+                using (var path = Theme.RoundedRect(row, UiScale.S(7))) {
+                    using (var fill = new SolidBrush(rowFill)) e.Graphics.FillPath(fill, path);
+                    using (var pen = new Pen(rowBorder, 1F)) e.Graphics.DrawPath(pen, path);
+                }
+
+                // 1. Left Status Badge
+                int pillW = UiScale.S(78), pillH = UiScale.S(20);
+                var pillRect = new Rectangle(row.X + UiScale.S(6), row.Y + (row.Height - pillH) / 2, pillW, pillH);
+                Color pBg, pBorder, pText;
+                string pLabel;
+                switch (it.State) {
+                    case QueueItemState.Downloading:
+                        pBg = Theme.SoftAccentBg; pBorder = Theme.SoftAccentBorder; pText = Theme.Accent;
+                        pLabel = it.ProgressPercent >= 0 ? ("● " + it.ProgressPercent + "%") : ("● " + Loc.T("queue.state_active"));
+                        break;
+                    case QueueItemState.Completed:
+                        pBg = Theme.SuccessBg; pBorder = Theme.SuccessBorder; pText = Theme.SuccessText;
+                        pLabel = "✓ " + Loc.T("queue.state_done");
+                        break;
+                    case QueueItemState.Failed:
+                        pBg = Theme.DangerHoverBg; pBorder = Theme.DangerHoverBorder; pText = Theme.DangerText;
+                        pLabel = "! " + Loc.T("queue.state_failed");
+                        break;
+                    case QueueItemState.Cancelled:
+                        pBg = Theme.NeutralPillBg; pBorder = Theme.NeutralPillBorder; pText = Theme.TextMuted;
+                        pLabel = Loc.T("queue.state_cancelled");
+                        break;
+                    default:
+                        pBg = Theme.NeutralPillBg; pBorder = Theme.NeutralPillBorder; pText = Theme.TextSecondary;
+                        pLabel = "#" + (i + 1) + " · " + Loc.T("queue.state_waiting");
+                        break;
+                }
+                using (var pp = Theme.RoundedRect(pillRect, pillH / 2)) {
+                    using (var pf = new SolidBrush(pBg)) e.Graphics.FillPath(pf, pp);
+                    using (var pPen = new Pen(pBorder, 1F)) e.Graphics.DrawPath(pPen, pp);
+                }
+                TextRenderer.DrawText(e.Graphics, pLabel, pillFont, pillRect, pText,
+                    TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
+
+                // 2. Three Right-Side Compact Buttons: [Quality ▾] [📁 Folder] [×]
+                var qRect = QualityRect(row);
+                var fRect = FolderRect(row);
+                var rRect = RemoveRect(row);
+                bool editable = it.State == QueueItemState.Pending;
+
+                // Mini-Button 1: Quality
+                bool qHover = isRowHover && hoverZone == 1 && editable;
+                Color qBg = !editable ? Theme.SecondaryDisabledBg : (qHover ? Theme.SoftAccentHover : Theme.SecondaryBg);
+                Color qBorder = !editable ? Theme.SecondaryDisabledBorder : (qHover ? Theme.InputBorderFocus : Theme.SecondaryBorder);
+                Color qTextCol = !editable ? Theme.TextSecondary : Theme.TextPrimary;
+                using (var qp = Theme.RoundedRect(qRect, UiScale.S(5))) {
+                    using (var qf = new SolidBrush(qBg)) e.Graphics.FillPath(qf, qp);
+                    using (var qPen = new Pen(qBorder, 1F)) e.Graphics.DrawPath(qPen, qp);
+                }
+                string qLabel = Loc.ShortQualityLabel(it.QualityIndex);
+                if (editable) {
+                    var qtRect = new Rectangle(qRect.X + UiScale.S(7), qRect.Y, qRect.Width - UiScale.S(20), qRect.Height);
+                    TextRenderer.DrawText(e.Graphics, qLabel, btnFont, qtRect, qTextCol,
+                        TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+                    float cx = qRect.Right - UiScale.S(9), cy = qRect.Y + qRect.Height / 2F;
+                    using (var cPen = new Pen(qHover ? Theme.Accent : Theme.TextSecondary, Math.Max(1.2F, 1.2F * UiScale.Factor))) {
+                        cPen.StartCap = cPen.EndCap = LineCap.Round;
+                        e.Graphics.DrawLines(cPen, new[] { new PointF(cx - 2.5F * UiScale.Factor, cy - 1.2F * UiScale.Factor), new PointF(cx, cy + 1.4F * UiScale.Factor), new PointF(cx + 2.5F * UiScale.Factor, cy - 1.2F * UiScale.Factor) });
+                    }
+                } else {
+                    TextRenderer.DrawText(e.Graphics, qLabel, btnFont, qRect, qTextCol,
+                        TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
+                }
+
+                // Mini-Button 2: Folder
+                bool canClickFolder = editable || it.State == QueueItemState.Completed;
+                bool fHover = isRowHover && hoverZone == 2 && canClickFolder;
+                bool customFld = IsCustomFolder(it);
+                Color fBg = !canClickFolder ? Theme.SecondaryDisabledBg
+                    : customFld ? (fHover ? Theme.SoftAccentHover : Theme.SoftAccentBg)
+                    : (fHover ? Theme.SecondaryHover : Theme.SecondaryBg);
+                Color fBorder = !canClickFolder ? Theme.SecondaryDisabledBorder
+                    : customFld ? (fHover ? Theme.InputBorderFocus : Theme.SoftAccentBorder)
+                    : (fHover ? Theme.InputBorderHover : Theme.SecondaryBorder);
+                Color fTextCol = !canClickFolder ? Theme.TextSecondary : (customFld ? Theme.Accent : Theme.TextPrimary);
+                using (var fp = Theme.RoundedRect(fRect, UiScale.S(5))) {
+                    using (var ff = new SolidBrush(fBg)) e.Graphics.FillPath(ff, fp);
+                    using (var fPen = new Pen(fBorder, 1F)) e.Graphics.DrawPath(fPen, fp);
+                }
+                int fx0 = fRect.X + UiScale.S(7), fy0 = fRect.Y + fRect.Height / 2 - UiScale.S(4);
+                using (var fIconPen = new Pen(customFld ? Theme.Accent : Color.FromArgb(147, 197, 253), Math.Max(1.2F, 1.2F * UiScale.Factor))) {
+                    int fw = UiScale.S(11), fh = UiScale.S(8);
+                    e.Graphics.DrawLines(fIconPen, new[] {
+                        new Point(fx0, fy0 + UiScale.S(2)), new Point(fx0, fy0), new Point(fx0 + UiScale.S(4), fy0),
+                        new Point(fx0 + UiScale.S(5), fy0 + UiScale.S(2)), new Point(fx0 + fw, fy0 + UiScale.S(2)),
+                        new Point(fx0 + fw, fy0 + fh), new Point(fx0, fy0 + fh), new Point(fx0, fy0 + UiScale.S(2))
+                    });
+                }
+                var ftRect = new Rectangle(fx0 + UiScale.S(15), fRect.Y, Math.Max(10, fRect.Right - (fx0 + UiScale.S(15)) - UiScale.S(5)), fRect.Height);
+                TextRenderer.DrawText(e.Graphics, FolderLeaf(it.Folder), btnFont, ftRect, fTextCol,
+                    TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+
+                // Mini-Button 3: Remove / Skip (×)
+                bool rHover = isRowHover && hoverZone == 3;
+                using (var rp = Theme.RoundedRect(rRect, UiScale.S(5))) {
+                    using (var rf = new SolidBrush(rHover ? Theme.DangerHoverBg : Theme.SecondaryBg)) e.Graphics.FillPath(rf, rp);
+                    using (var rPen = new Pen(rHover ? Theme.DangerHoverBorder : Theme.SecondaryBorder, 1F)) e.Graphics.DrawPath(rPen, rp);
+                }
+                using (var xPen = new Pen(rHover ? Theme.DangerText : Theme.TextSecondary, Math.Max(1.45F, 1.4F * UiScale.Factor))) {
+                    xPen.StartCap = xPen.EndCap = LineCap.Round;
+                    int xcx = rRect.X + rRect.Width / 2, xcy = rRect.Y + rRect.Height / 2, d = UiScale.S(3);
+                    e.Graphics.DrawLine(xPen, xcx - d, xcy - d, xcx + d, xcy + d);
+                    e.Graphics.DrawLine(xPen, xcx + d, xcy - d, xcx - d, xcy + d);
+                }
+
+                // 3. Title / URL in middle
+                int titleX = pillRect.Right + UiScale.S(9);
+                int titleW = Math.Max(UiScale.S(30), qRect.Left - titleX - UiScale.S(8));
+                var tRect = new Rectangle(titleX, row.Y, titleW, row.Height);
+                string disp = !String.IsNullOrWhiteSpace(it.DisplayTitle) ? it.DisplayTitle : it.Url;
+                TextRenderer.DrawText(e.Graphics, disp, titleFont, tRect,
+                    it.State == QueueItemState.Completed ? Theme.TextSecondary : Theme.TextPrimary,
+                    TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+            }
         }
     }
 }

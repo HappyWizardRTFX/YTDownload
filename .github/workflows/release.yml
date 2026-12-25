@@ -41,8 +41,8 @@ jobs:
           Copy-Item .\LICENSE -Destination "$stage\LICENSE.txt" -Force
 
           @"
-          YTDownload 3.0 — Video, Channel & AI Studio (Windows 10/11 x64)
-          ===============================================================
+          YTDownload 3.1 — Video, Channel & Live Queue Studio (Windows 10/11 x64)
+          =======================================================================
           Launch: double-click YTDownload.exe.
           Portable app — keep the 'tools' folder next to YTDownload.exe.
           "@ | Set-Content -Path "$stage\README.txt" -Encoding UTF8
@@ -122,10 +122,10 @@ jobs:
         run: |
           TAG_NAME="${GITHUB_REF_NAME}"
           if [[ ! "${TAG_NAME}" =~ ^v ]]; then
-            TAG_NAME="v3.0.0"
+            TAG_NAME="v3.1.0"
           fi
           NOTES=$(cat <<'EOF'
-          ## YTDownload 3.0 — Full Channels, Smart GPU Compression & AI Dataset Mode
+          ## YTDownload 3.1 — Live Download Queue, Per-Link Quality & Custom Folders
 
           **One-click portable downloads — nothing extra to install (`yt-dlp`, `FFmpeg`, and `Deno` are bundled inside):**
 
@@ -133,10 +133,10 @@ jobs:
           - **macOS (Apple Silicon M1–M4 & Intel Universal):** Download **`YTDownload-macOS-Universal.dmg`**, open it, and drag **`YTDownload.app`** to `Applications`.
             *(First launch on macOS: right-click `YTDownload.app` → **Open**, or run `xattr -cr /Applications/YTDownload.app` once.)*
 
-          ### What's New in 3.0
-          - **On-the-fly Smart GPU Video Compression (`Compress`):** Shrink 4K/1080p videos by 35%–83% (or cap to `Max 50 / 25 / 10 MB`) **while keeping exact resolution**, accelerated via `NVIDIA NVENC`, `AMD AMF`, `Intel QSV`, and `Apple VideoToolbox`.
-          - **AI Vision Dataset Presets (`720p · 5 fps` & `480p · 4 fps`):** Shrink 2,000+ video batches by up to **97%** while keeping screen UI & text sharp for AI vision models.
-          - **Full YouTube Channel Downloading + Live Size Estimator:** Paste any `@channel` link, filter by **`Videos only`** (default), **`Shorts only`**, **`Streams only`**, or **`All`**, see live total estimated disk size (`~MB / ~GB`), and auto-resume interrupted batches cleanly inside `<Channel Name>/` subfolders.
+          ### What's New in 3.1
+          - **Live Non-Blocking Download Queue:** Keep adding links, changing settings, and queuing new batches **while downloads are actively running**.
+          - **Three Compact Per-Link Controls (`Quality ▾` · `📁 Folder` · `+ Queue`):** Set an individual quality (`4K`, `1080p`, `720p`, `480p`, `Audio`) and an individual destination folder for each link — either before queuing or live on any waiting item in the queue.
+          - **Plus everything from 3.0:** On-the-fly Smart GPU Video Compression (same-resolution 4K/1080p + `AI Vision` 2,000+ video presets), full YouTube `@channel` downloads (`Videos only` default), live `~MB / ~GB` size estimates, and auto-resume.
           EOF
           )
           if gh release view "${TAG_NAME}" >/dev/null 2>&1; then
@@ -145,12 +145,12 @@ jobs:
               release-assets/YTDownload-macOS-Universal.dmg \
               release-assets/YTDownload-macOS-Universal.zip \
               --clobber
-            gh release edit "${TAG_NAME}" --title "YTDownload 3.0 — Windows & macOS" --notes "${NOTES}"
+            gh release edit "${TAG_NAME}" --title "YTDownload 3.1 — Windows & macOS" --notes "${NOTES}"
           else
             gh release create "${TAG_NAME}" \
               release-assets/YTDownload-Windows-x64.zip \
               release-assets/YTDownload-macOS-Universal.dmg \
               release-assets/YTDownload-macOS-Universal.zip \
-              --title "YTDownload 3.0 — Windows & macOS" \
+              --title "YTDownload 3.1 — Windows & macOS" \
               --notes "${NOTES}"
           fi

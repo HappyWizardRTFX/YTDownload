@@ -103,6 +103,18 @@ namespace YTDownload
             return F("preview.videos_count", count);
         }
 
+        public static string ShortQualityLabel(int qualityIndex)
+        {
+            switch (qualityIndex) {
+                case 0: return T("q.short_best");
+                case 1: return T("q.short_1080");
+                case 2: return T("q.short_720");
+                case 3: return T("q.short_480");
+                case 4: return T("q.short_audio");
+                default: return T("q.short_auto");
+            }
+        }
+
         static string SlavicPlural(int n, string one, string few, string many)
         {
             int mod100 = Math.Abs(n) % 100;
@@ -120,9 +132,10 @@ namespace YTDownload
             var all = new Dictionary<string, Dictionary<string, string>>(StringComparer.OrdinalIgnoreCase);
 
             all["en"] = new Dictionary<string, string> {
-                { "window.title", "YTDownload 3.0 · Video, Channel & AI Studio" },
+                { "window.title", "YTDownload 3.1 · Video, Channel & Live Queue Studio" },
                 { "header.subtitle", "Videos & playlists, ready for editing and playback" },
                 { "section.links", "LINKS & PLAYLISTS" },
+                { "section.queue", "DOWNLOAD QUEUE" },
                 { "section.quality", "QUALITY" },
                 { "section.format", "EXPORT FORMAT" },
                 { "section.compress", "SMART COMPRESSION" },
@@ -240,8 +253,40 @@ namespace YTDownload
                 { "log.update_done", "Engine update complete." },
                 { "log.error_prefix", "ERROR: " },
                 { "log.settings_err", "Could not save settings: {0}" },
-                { "footer.left", "YTDownload 3.0 · GPU Compression · Full Channels · AI Dataset Mode" },
-                { "footer.right", "Shift+Enter to add row · Drag & drop links supported" },
+                { "footer.left", "YTDownload 3.1 · Live Queue · GPU Compression · Full Channels · AI Mode" },
+                { "footer.right", "Shift+Enter to add row · Queue links anytime while downloading" },
+                { "btn.add_queue", "+  Add to Queue" },
+                { "btn.row_queue", "+ Queue" },
+                { "btn.clear_queue", "Clear finished / waiting" },
+                { "q.short_auto", "Auto" },
+                { "q.short_best", "4K" },
+                { "q.short_1080", "1080p" },
+                { "q.short_720", "720p" },
+                { "q.short_480", "480p" },
+                { "q.short_audio", "Audio" },
+                { "q.menu_auto", "Auto (use main Quality)" },
+                { "folder.menu_pick", "Choose custom folder for this link…" },
+                { "folder.menu_reset", "Use main Save Location ({0})" },
+                { "tip.row_quality", "Custom quality for this link (or Auto)" },
+                { "tip.row_folder", "Choose a custom save folder for this link" },
+                { "tip.row_folder_set", "Custom save folder: {0} (click to change or reset)" },
+                { "tip.row_queue", "Add this row directly to the live download queue" },
+                { "tip.add_queue", "Add current links to the download queue (even while downloading)" },
+                { "tip.queue_quality", "Click to change quality for this queued link" },
+                { "tip.queue_folder", "Save to: {0} (click to change folder)" },
+                { "tip.queue_folder_open", "Saved in: {0} (click to open folder)" },
+                { "tip.queue_remove", "Remove from queue" },
+                { "tip.queue_skip", "Cancel and skip this active download" },
+                { "queue.state_active", "Active" },
+                { "queue.state_waiting", "Queued" },
+                { "queue.state_done", "Done" },
+                { "queue.state_failed", "Error" },
+                { "queue.state_cancelled", "Skipped" },
+                { "queue.header_active", "DOWNLOAD QUEUE · {0} active, {1} waiting" },
+                { "queue.header_waiting", "DOWNLOAD QUEUE · {0} waiting" },
+                { "queue.header_done", "DOWNLOAD QUEUE · {0} finished" },
+                { "status.queued_ready", "{0} in queue — click Download to start" },
+                { "log.queued_added", "Queued ({0} → {1}): {2}" },
                 { "count.links", "{0} links" },
                 { "count.files", "{0} files" },
 
@@ -311,9 +356,10 @@ namespace YTDownload
             };
 
             all["uk"] = new Dictionary<string, string> {
-                { "window.title", "YTDownload 3.0 · Студія відео, каналів та AI-стиснення" },
+                { "window.title", "YTDownload 3.1 · Студія відео, каналів та живої черги" },
                 { "header.subtitle", "Відео та плейлисти — готові для монтажу й перегляду" },
                 { "section.links", "ПОСИЛАННЯ ТА ПЛЕЙЛИСТИ" },
+                { "section.queue", "ЧЕРГА ЗАВАНТАЖЕНЬ" },
                 { "section.quality", "ЯКІСТЬ" },
                 { "section.format", "ФОРМАТ ЕКСПОРТУ" },
                 { "section.compress", "РОЗУМНЕ СТИСНЕННЯ" },
@@ -427,8 +473,40 @@ namespace YTDownload
                 { "log.update_done", "Оновлення рушія завершено." },
                 { "log.error_prefix", "ПОМИЛКА: " },
                 { "log.settings_err", "Не вдалося зберегти налаштування: {0}" },
-                { "footer.left", "YTDownload 3.0 · GPU-стиснення · Повні канали · AI-режим" },
-                { "footer.right", "Shift+Enter — новий рядок · працює перетягування посилань" },
+                { "footer.left", "YTDownload 3.1 · Жива черга · GPU-стиснення · Повні канали · AI-режим" },
+                { "footer.right", "Shift+Enter — новий рядок · додавайте в чергу просто під час завантаження" },
+                { "btn.add_queue", "+  До черги" },
+                { "btn.row_queue", "+ Черга" },
+                { "btn.clear_queue", "Очистити чергу" },
+                { "q.short_auto", "Авто" },
+                { "q.short_best", "4K" },
+                { "q.short_1080", "1080p" },
+                { "q.short_720", "720p" },
+                { "q.short_480", "480p" },
+                { "q.short_audio", "Аудіо" },
+                { "q.menu_auto", "Авто (основна якість)" },
+                { "folder.menu_pick", "Обрати іншу папку для цього посилання…" },
+                { "folder.menu_reset", "Використовувати основну папку ({0})" },
+                { "tip.row_quality", "Власна якість для цього посилання (або Авто)" },
+                { "tip.row_folder", "Обрати окрему папку збереження для цього посилання" },
+                { "tip.row_folder_set", "Власна папка: {0} (натисніть, щоб змінити або скинути)" },
+                { "tip.row_queue", "Додати цей рядок одразу до черги завантажень" },
+                { "tip.add_queue", "Додати посилання до черги (навіть під час завантаження)" },
+                { "tip.queue_quality", "Змінити якість для цього посилання в черзі" },
+                { "tip.queue_folder", "Папка: {0} (натисніть, щоб змінити)" },
+                { "tip.queue_folder_open", "Збережено в: {0} (натисніть, щоб відкрити)" },
+                { "tip.queue_remove", "Прибрати з черги" },
+                { "tip.queue_skip", "Скасувати й пропустити активне завантаження" },
+                { "queue.state_active", "Активно" },
+                { "queue.state_waiting", "У черзі" },
+                { "queue.state_done", "Готово" },
+                { "queue.state_failed", "Збій" },
+                { "queue.state_cancelled", "Пропуск" },
+                { "queue.header_active", "ЧЕРГА ЗАВАНТАЖЕНЬ · активно: {0}, у черзі: {1}" },
+                { "queue.header_waiting", "ЧЕРГА ЗАВАНТАЖЕНЬ · у черзі: {0}" },
+                { "queue.header_done", "ЧЕРГА ЗАВАНТАЖЕНЬ · завершено: {0}" },
+                { "status.queued_ready", "У черзі: {0} — натисніть «Завантажити» для старту" },
+                { "log.queued_added", "Додано в чергу ({0} → {1}): {2}" },
                 { "count.links", "{0} посилань" },
                 { "count.files", "{0} файлів" },
 
@@ -494,7 +572,23 @@ namespace YTDownload
             };
 
             all["ko"] = new Dictionary<string, string> {
-                { "window.title", "YTDownload 3.0 · 비디오·채널 & AI 압축 스튜디오" },
+                { "window.title", "YTDownload 3.1 · 비디오·채널 & 실시간 대기열 스튜디오" },
+                { "section.queue", "다운로드 대기열" },
+                { "btn.add_queue", "+  대기열 추가" },
+                { "btn.row_queue", "+ 대기열" },
+                { "btn.clear_queue", "대기열 비우기" },
+                { "q.short_auto", "자동" },
+                { "q.short_audio", "오디오" },
+                { "q.menu_auto", "자동 (기본 화질 사용)" },
+                { "folder.menu_pick", "이 링크의 저장 폴더 따로 선택…" },
+                { "folder.menu_reset", "기본 저장 폴더 사용 ({0})" },
+                { "queue.state_active", "진행 중" },
+                { "queue.state_waiting", "대기 중" },
+                { "queue.state_done", "완료" },
+                { "queue.state_failed", "오류" },
+                { "queue.header_active", "다운로드 대기열 · 진행 {0}, 대기 {1}" },
+                { "queue.header_waiting", "다운로드 대기열 · 대기 {0}개" },
+                { "queue.header_done", "다운로드 대기열 · 완료 {0}개" },
                 { "header.subtitle", "영상과 재생목록을 편집 및 재생용으로 바로 저장" },
                 { "section.links", "링크 및 재생목록" },
                 { "section.quality", "화질" },
@@ -635,7 +729,16 @@ namespace YTDownload
             };
 
             all["es"] = new Dictionary<string, string> {
-                { "window.title", "YTDownload 3.0 · Estudio de Videos, Canales e IA" },
+                { "window.title", "YTDownload 3.1 · Estudio de Videos, Canales y Cola en Vivo" },
+                { "section.queue", "COLA DE DESCARGA" },
+                { "btn.add_queue", "+  Añadir a la cola" },
+                { "btn.row_queue", "+ Cola" },
+                { "btn.clear_queue", "Limpiar cola" },
+                { "q.short_auto", "Auto" },
+                { "q.short_audio", "Audio" },
+                { "queue.state_active", "Activo" },
+                { "queue.state_waiting", "En cola" },
+                { "queue.state_done", "Listo" },
                 { "section.compress", "COMPRESIÓN INTELIGENTE" },
                 { "preview.channel_tag", "CANAL" },
                 { "channel.label", "Canal:" },
@@ -759,7 +862,16 @@ namespace YTDownload
             };
 
             all["de"] = new Dictionary<string, string> {
-                { "window.title", "YTDownload 3.0 · Video-, Kanal- & KI-Studio" },
+                { "window.title", "YTDownload 3.1 · Video-, Kanal- & Live-Warteschlangen-Studio" },
+                { "section.queue", "WARTESCHLANGE" },
+                { "btn.add_queue", "+  Zur Warteschlange" },
+                { "btn.row_queue", "+ Queue" },
+                { "btn.clear_queue", "Liste leeren" },
+                { "q.short_auto", "Auto" },
+                { "q.short_audio", "Audio" },
+                { "queue.state_active", "Aktiv" },
+                { "queue.state_waiting", "Wartet" },
+                { "queue.state_done", "Fertig" },
                 { "section.compress", "SMARTE KOMPRIMIERUNG" },
                 { "preview.channel_tag", "KANAL" },
                 { "channel.label", "Kanal:" },
@@ -883,7 +995,16 @@ namespace YTDownload
             };
 
             all["fr"] = new Dictionary<string, string> {
-                { "window.title", "YTDownload 3.0 · Studio Vidéo, Chaînes & IA" },
+                { "window.title", "YTDownload 3.1 · Studio Vidéo, Chaînes & File d'attente" },
+                { "section.queue", "FILE D'ATTENTE" },
+                { "btn.add_queue", "+  Ajouter à la file" },
+                { "btn.row_queue", "+ File" },
+                { "btn.clear_queue", "Vider la liste" },
+                { "q.short_auto", "Auto" },
+                { "q.short_audio", "Audio" },
+                { "queue.state_active", "Actif" },
+                { "queue.state_waiting", "En file" },
+                { "queue.state_done", "Terminé" },
                 { "section.compress", "COMPRESSION INTELLIGENTE" },
                 { "preview.channel_tag", "CHAÎNE" },
                 { "channel.label", "Chaîne :" },
@@ -1007,7 +1128,16 @@ namespace YTDownload
             };
 
             all["ja"] = new Dictionary<string, string> {
-                { "window.title", "YTDownload 3.0 · 動画・チャンネル & AI圧縮スタジオ" },
+                { "window.title", "YTDownload 3.1 · 動画・チャンネル & ライブキュースタジオ" },
+                { "section.queue", "ダウンロードキュー" },
+                { "btn.add_queue", "+  キューに追加" },
+                { "btn.row_queue", "+ キュー" },
+                { "btn.clear_queue", "一覧をクリア" },
+                { "q.short_auto", "自動" },
+                { "q.short_audio", "音声" },
+                { "queue.state_active", "実行中" },
+                { "queue.state_waiting", "待機中" },
+                { "queue.state_done", "完了" },
                 { "section.compress", "スマート圧縮" },
                 { "preview.channel_tag", "チャンネル" },
                 { "channel.label", "チャンネル:" },
@@ -1133,7 +1263,16 @@ namespace YTDownload
             };
 
             all["zh"] = new Dictionary<string, string> {
-                { "window.title", "YTDownload 3.0 · 视频、频道与 AI 压缩工作室" },
+                { "window.title", "YTDownload 3.1 · 视频、频道与实时队列工作室" },
+                { "section.queue", "下载队列" },
+                { "btn.add_queue", "+  加入队列" },
+                { "btn.row_queue", "+ 队列" },
+                { "btn.clear_queue", "清空列表" },
+                { "q.short_auto", "自动" },
+                { "q.short_audio", "音频" },
+                { "queue.state_active", "下载中" },
+                { "queue.state_waiting", "排队中" },
+                { "queue.state_done", "已完成" },
                 { "section.compress", "智能压缩" },
                 { "preview.channel_tag", "频道" },
                 { "channel.label", "频道：" },

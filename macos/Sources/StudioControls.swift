@@ -184,6 +184,7 @@ final class StudioButton: FlippedView {
     var cornerRadius: CGFloat = 8
     var drawDownloadIcon = false
     var drawFolderIcon = false
+    var drawChevron = false
     var drawCheckWhenMuted = false
     var isEnabled: Bool = true { didSet { needsDisplay = true } }
     var visualMuted: Bool = false { didSet { needsDisplay = true } }
@@ -301,8 +302,9 @@ final class StudioButton: FlippedView {
         let cy = bounds.midY
 
         if drawDownloadIcon {
-            let iconW: CGFloat = 12, gap: CGFloat = 7
-            let startX = max(10, (bounds.width - (iconW + gap + tSz.width)) / 2)
+            let hasText = !title.isEmpty
+            let iconW: CGFloat = 12, gap: CGFloat = hasText ? 7 : 0
+            let startX = hasText ? max(10, (bounds.width - (iconW + gap + tSz.width)) / 2) : (bounds.width - iconW) / 2
             let ix = startX + iconW / 2
             textCol.setStroke()
             let p = NSBezierPath()
@@ -317,11 +319,15 @@ final class StudioButton: FlippedView {
             p.move(to: NSPoint(x: ix - 4, y: cy + 5))
             p.line(to: NSPoint(x: ix + 4, y: cy + 5))
             p.stroke()
-            (title as NSString).draw(at: NSPoint(x: startX + iconW + gap, y: (bounds.height - tSz.height) / 2), withAttributes: attrs)
+            if hasText {
+                (title as NSString).draw(at: NSPoint(x: startX + iconW + gap, y: (bounds.height - tSz.height) / 2), withAttributes: attrs)
+            }
         } else if drawFolderIcon {
-            let iconW: CGFloat = 14, gap: CGFloat = 7
-            let startX = max(10, (bounds.width - (iconW + gap + tSz.width)) / 2)
-            Theme.rgb(147, 197, 253).setStroke()
+            let hasText = !title.isEmpty
+            let iconW: CGFloat = 13, gap: CGFloat = hasText ? 7 : 0
+            let startX = hasText ? max(10, (bounds.width - (iconW + gap + tSz.width)) / 2) : (bounds.width - iconW) / 2
+            let strokeCol = !isEnabled ? Theme.textDisabled : (variant == .softAccent ? Theme.accent : Theme.rgb(147, 197, 253))
+            strokeCol.setStroke()
             let p = NSBezierPath()
             p.lineWidth = 1.35
             p.lineCapStyle = .round
@@ -336,7 +342,26 @@ final class StudioButton: FlippedView {
             p.line(to: NSPoint(x: x0, y: y0 + h))
             p.close()
             p.stroke()
-            (title as NSString).draw(at: NSPoint(x: startX + iconW + gap, y: (bounds.height - tSz.height) / 2), withAttributes: attrs)
+            if hasText {
+                (title as NSString).draw(at: NSPoint(x: startX + iconW + gap, y: (bounds.height - tSz.height) / 2), withAttributes: attrs)
+            }
+        } else if drawChevron {
+            let pStyle = NSMutableParagraphStyle()
+            pStyle.lineBreakMode = .byTruncatingTail
+            let cAttrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: textCol, .paragraphStyle: pStyle]
+            let tRect = NSRect(x: 9, y: (bounds.height - tSz.height) / 2, width: max(10, bounds.width - 25), height: tSz.height + 2)
+            (title as NSString).draw(in: tRect, withAttributes: cAttrs)
+            let cx = bounds.width - 11.5
+            let chevCol = !isEnabled ? Theme.textDisabled : (variant == .softAccent ? Theme.accent : Theme.textSecondary)
+            chevCol.setStroke()
+            let ch = NSBezierPath()
+            ch.lineWidth = 1.25
+            ch.lineCapStyle = .round
+            ch.lineJoinStyle = .round
+            ch.move(to: NSPoint(x: cx - 2.8, y: cy - 1.4))
+            ch.line(to: NSPoint(x: cx, y: cy + 1.6))
+            ch.line(to: NSPoint(x: cx + 2.8, y: cy - 1.4))
+            ch.stroke()
         } else if visualMuted && drawCheckWhenMuted {
             let iconW: CGFloat = 11, gap: CGFloat = 6
             let startX = max(8, (bounds.width - (iconW + gap + tSz.width)) / 2)
@@ -760,6 +785,344 @@ final class PreviewStripView: FlippedView {
                 let cAttrs: [NSAttributedString.Key: Any] = [.font: subFont, .foregroundColor: Theme.textMuted, .paragraphStyle: trunc]
                 (sep as NSString).draw(in: NSRect(x: curX, y: metaY, width: textX + textW - curX, height: 16), withAttributes: cAttrs)
             }
+        }
+    }
+}
+
+final class StudioPopupMenuHelper: NSObject {
+    private let callback: (Int) -> Void
+
+    private init(_ callback: @escaping (Int) -> Void) {
+        self.callback = callback
+    }
+
+    @objc private func handlePick(_ sender: NSMenuItem) {
+        callback(sender.tag)
+    }
+
+    static func show(options: [String], selectedIndex: Int, in view: NSView, anchorRect: NSRect, onPick: @escaping (Int) -> Void) {
+        guard !options.isEmpty else { return }
+        let helper = StudioPopupMenuHelper(onPick)
+        let menu = NSMenu()
+        menu.appearance = NSAppearance(named: .darkAqua)
+        for (i, title) in options.enumerated() {
+            let item = NSMenuItem(title: title, action: #selector(handlePick(_:)), keyEquivalent: "")
+            item.target = helper
+            item.tag = i
+            item.state = (i == selectedIndex) ? .on : .off
+            menu.addItem(item)
+        }
+        let posItem = (selectedIndex >= 0 && selectedIndex < options.count) ? menu.item(at: selectedIndex) : nil
+        _ = withExtendedLifetime(helper) {
+            menu.popUp(positioning: posItem, at: NSPoint(x: anchorRect.minX, y: anchorRect.maxY + 3), in: view)
+        }
+    }
+}
+
+enum QueueItemState {
+    case pending
+    case downloading
+    case completed
+    case failed
+    case cancelled
+}
+
+final class QueuedDownloadItem {
+    let id: String
+    let url: String
+    var displayTitle: String
+    var folder: String
+    var qualityIndex: Int // 0=4K, 1=1080p, 2=720p, 3=480p, 4=Audio
+    var videoFormat: ExportFormat
+    var audioFormat: ExportFormat
+    var noAudio: Bool
+    var forResolve: Bool
+    var compression: CompressionMode
+    var channelScope: ChannelTabScope
+    var customName: String
+    var replaceTitle: Bool
+    var state: QueueItemState
+    var progressPercent: Int = -1
+    var savedFile: String?
+    var errorText: String = ""
+
+    init(
+        id: String, url: String, displayTitle: String, folder: String, qualityIndex: Int,
+        videoFormat: ExportFormat, audioFormat: ExportFormat, noAudio: Bool, forResolve: Bool,
+        compression: CompressionMode, channelScope: ChannelTabScope, customName: String,
+        replaceTitle: Bool, state: QueueItemState
+    ) {
+        self.id = id
+        self.url = url
+        self.displayTitle = displayTitle
+        self.folder = folder
+        self.qualityIndex = qualityIndex
+        self.videoFormat = videoFormat
+        self.audioFormat = audioFormat
+        self.noAudio = noAudio
+        self.forResolve = forResolve
+        self.compression = compression
+        self.channelScope = channelScope
+        self.customName = customName
+        self.replaceTitle = replaceTitle
+        self.state = state
+    }
+
+    var effectiveFormat: ExportFormat { qualityIndex == 4 ? audioFormat : videoFormat }
+    var effectiveHeight: Int { [0, 1080, 720, 480, 0][max(0, min(4, qualityIndex))] }
+    var effectiveNoAudio: Bool { !effectiveFormat.isAudio && noAudio }
+    var effectiveCompression: CompressionMode { effectiveFormat.isAudio ? .none : compression }
+}
+
+final class QueueListView: FlippedView {
+    static let rowStepHeight: CGFloat = 34
+    private let rowH: CGFloat = 30
+    private let rowGap: CGFloat = 4
+
+    private var items: [QueuedDownloadItem] = []
+    private var defaultFolder: String = ""
+    private var scrollY: CGFloat = 0
+    private var hoverRow: Int = -1
+    private var hoverZone: Int = 0 // 0=row, 1=quality, 2=folder, 3=remove
+    private var tracking: NSTrackingArea?
+
+    var onQualityClick: ((QueuedDownloadItem, NSRect) -> Void)?
+    var onFolderClick: ((QueuedDownloadItem, NSRect) -> Void)?
+    var onRemoveClick: ((QueuedDownloadItem) -> Void)?
+
+    func setItems(_ list: [QueuedDownloadItem], defaultFolder: String) {
+        self.items = list
+        self.defaultFolder = defaultFolder
+        clampScroll()
+        needsDisplay = true
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let t = tracking { removeTrackingArea(t) }
+        let t = NSTrackingArea(rect: bounds, options: [.mouseMoved, .mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self, userInfo: nil)
+        addTrackingArea(t)
+        tracking = t
+    }
+
+    private var maxScroll: CGFloat {
+        let total = CGFloat(items.count) * (rowH + rowGap)
+        return max(0, total - bounds.height)
+    }
+
+    private func clampScroll() {
+        scrollY = min(max(0, scrollY), maxScroll)
+    }
+
+    override func scrollWheel(with event: NSEvent) {
+        guard maxScroll > 0 else { return }
+        scrollY -= event.scrollingDeltaY * 6
+        clampScroll()
+        needsDisplay = true
+    }
+
+    private func rowRect(_ idx: Int) -> NSRect {
+        NSRect(x: 0, y: CGFloat(idx) * (rowH + rowGap) - scrollY, width: max(60, bounds.width), height: rowH)
+    }
+
+    private func removeRect(_ row: NSRect) -> NSRect {
+        NSRect(x: row.maxX - 27, y: row.minY + (row.height - 22) / 2, width: 22, height: 22)
+    }
+
+    private func folderRect(_ row: NSRect) -> NSRect {
+        let rem = removeRect(row)
+        return NSRect(x: rem.minX - 5 - 124, y: row.minY + (row.height - 22) / 2, width: 124, height: 22)
+    }
+
+    private func qualityRect(_ row: NSRect) -> NSRect {
+        let fld = folderRect(row)
+        return NSRect(x: fld.minX - 5 - 68, y: row.minY + (row.height - 22) / 2, width: 68, height: 22)
+    }
+
+    private func isCustomFolder(_ item: QueuedDownloadItem) -> Bool {
+        let a = item.folder.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        let b = defaultFolder.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        return !a.isEmpty && !b.isEmpty && a != b
+    }
+
+    private func folderLeaf(_ path: String) -> String {
+        let clean = path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        let leaf = (clean as NSString).lastPathComponent
+        return leaf.isEmpty ? "Folder" : leaf
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        let pt = convert(event.locationInWindow, from: nil)
+        var rIdx = -1, zone = 0
+        for i in 0..<items.count {
+            let rr = rowRect(i)
+            if rr.contains(pt) {
+                rIdx = i
+                let it = items[i]
+                if removeRect(rr).contains(pt) { zone = 3 }
+                else if (it.state == .pending || it.state == .completed) && folderRect(rr).contains(pt) { zone = 2 }
+                else if it.state == .pending && qualityRect(rr).contains(pt) { zone = 1 }
+                break
+            }
+        }
+        if rIdx != hoverRow || zone != hoverZone {
+            hoverRow = rIdx
+            hoverZone = zone
+            needsDisplay = true
+        }
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        if hoverRow >= 0 || hoverZone != 0 {
+            hoverRow = -1
+            hoverZone = 0
+            needsDisplay = true
+        }
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        let pt = convert(event.locationInWindow, from: nil)
+        for i in 0..<items.count {
+            let rr = rowRect(i)
+            guard rr.contains(pt) else { continue }
+            let it = items[i]
+            if removeRect(rr).contains(pt) {
+                onRemoveClick?(it)
+            } else if (it.state == .pending || it.state == .completed) && folderRect(rr).contains(pt) {
+                onFolderClick?(it, folderRect(rr))
+            } else if it.state == .pending && qualityRect(rr).contains(pt) {
+                onQualityClick?(it, qualityRect(rr))
+            }
+            return
+        }
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let titleFont = NSFont.boldSystemFont(ofSize: 11.4)
+        let pillFont = NSFont.boldSystemFont(ofSize: 10.0)
+        let btnFont = NSFont.boldSystemFont(ofSize: 10.4)
+        let trunc = NSMutableParagraphStyle()
+        trunc.lineBreakMode = .byTruncatingTail
+
+        for (i, it) in items.enumerated() {
+            let row = rowRect(i)
+            if row.maxY < 0 || row.minY > bounds.height { continue }
+            let isRowHover = (i == hoverRow)
+
+            let rPath = NSBezierPath(roundedRect: row.insetBy(dx: 0.5, dy: 0.5), xRadius: 7, yRadius: 7)
+            let rowFill = (it.state == .downloading) ? Theme.rgb(18, 30, 52) : (isRowHover ? Theme.rgb(17, 23, 37) : Theme.inputBg)
+            let rowBorder = (it.state == .downloading) ? Theme.softAccentBorder : (isRowHover ? Theme.inputBorderHover : Theme.inputBorder)
+            rowFill.setFill(); rPath.fill()
+            rowBorder.setStroke(); rPath.lineWidth = 1.0; rPath.stroke()
+
+            // 1. Status pill
+            let pillRect = NSRect(x: row.minX + 6, y: row.minY + (row.height - 20) / 2, width: 78, height: 20)
+            let pBg: NSColor, pBorder: NSColor, pText: NSColor, pLabel: String
+            switch it.state {
+            case .downloading:
+                pBg = Theme.softAccentBg; pBorder = Theme.softAccentBorder; pText = Theme.accent
+                pLabel = it.progressPercent >= 0 ? "● \(it.progressPercent)%" : "● " + Loc.t("queue.state_active")
+            case .completed:
+                pBg = Theme.successBg; pBorder = Theme.successBorder; pText = Theme.successText
+                pLabel = "✓ " + Loc.t("queue.state_done")
+            case .failed:
+                pBg = Theme.dangerHoverBg; pBorder = Theme.dangerHoverBorder; pText = Theme.dangerText
+                pLabel = "! " + Loc.t("queue.state_failed")
+            case .cancelled:
+                pBg = Theme.neutralPillBg; pBorder = Theme.neutralPillBorder; pText = Theme.textMuted
+                pLabel = Loc.t("queue.state_cancelled")
+            case .pending:
+                pBg = Theme.neutralPillBg; pBorder = Theme.neutralPillBorder; pText = Theme.textSecondary
+                pLabel = "#\(i + 1) · " + Loc.t("queue.state_waiting")
+            }
+            let pPath = NSBezierPath(roundedRect: pillRect.insetBy(dx: 0.5, dy: 0.5), xRadius: 10, yRadius: 10)
+            pBg.setFill(); pPath.fill()
+            pBorder.setStroke(); pPath.lineWidth = 1.0; pPath.stroke()
+            let pAttrs: [NSAttributedString.Key: Any] = [.font: pillFont, .foregroundColor: pText]
+            let pSz = (pLabel as NSString).size(withAttributes: pAttrs)
+            (pLabel as NSString).draw(at: NSPoint(x: pillRect.minX + (pillRect.width - pSz.width) / 2, y: pillRect.minY + (pillRect.height - pSz.height) / 2), withAttributes: pAttrs)
+
+            // 2. Three right-side mini buttons: [Quality ▾] [📁 Folder] [×]
+            let qRect = qualityRect(row)
+            let fRect = folderRect(row)
+            let rRect = removeRect(row)
+            let editable = (it.state == .pending)
+
+            // Quality mini-button
+            let qHover = isRowHover && hoverZone == 1 && editable
+            let qPath = NSBezierPath(roundedRect: qRect.insetBy(dx: 0.5, dy: 0.5), xRadius: 5, yRadius: 5)
+            (!editable ? Theme.secondaryDisabledBg : (qHover ? Theme.softAccentHover : Theme.secondaryBg)).setFill(); qPath.fill()
+            (!editable ? Theme.secondaryDisabledBorder : (qHover ? Theme.inputBorderFocus : Theme.secondaryBorder)).setStroke(); qPath.stroke()
+            let qLabel = Loc.shortQualityLabel(it.qualityIndex)
+            let qAttrs: [NSAttributedString.Key: Any] = [.font: btnFont, .foregroundColor: editable ? Theme.textPrimary : Theme.textSecondary, .paragraphStyle: trunc]
+            let qSz = (qLabel as NSString).size(withAttributes: qAttrs)
+            if editable {
+                (qLabel as NSString).draw(in: NSRect(x: qRect.minX + 7, y: qRect.minY + (qRect.height - qSz.height) / 2, width: qRect.width - 20, height: qSz.height + 2), withAttributes: qAttrs)
+                let cx = qRect.maxX - 9, cy = qRect.midY
+                (qHover ? Theme.accent : Theme.textSecondary).setStroke()
+                let ch = NSBezierPath()
+                ch.lineWidth = 1.2; ch.lineCapStyle = .round
+                ch.move(to: NSPoint(x: cx - 2.4, y: cy - 1.1))
+                ch.line(to: NSPoint(x: cx, y: cy + 1.3))
+                ch.line(to: NSPoint(x: cx + 2.4, y: cy - 1.1))
+                ch.stroke()
+            } else {
+                (qLabel as NSString).draw(at: NSPoint(x: qRect.minX + (qRect.width - qSz.width) / 2, y: qRect.minY + (qRect.height - qSz.height) / 2), withAttributes: qAttrs)
+            }
+
+            // Folder mini-button
+            let canFld = editable || it.state == .completed
+            let fHover = isRowHover && hoverZone == 2 && canFld
+            let customFld = isCustomFolder(it)
+            let fPath = NSBezierPath(roundedRect: fRect.insetBy(dx: 0.5, dy: 0.5), xRadius: 5, yRadius: 5)
+            let fFill = !canFld ? Theme.secondaryDisabledBg : (customFld ? (fHover ? Theme.softAccentHover : Theme.softAccentBg) : (fHover ? Theme.secondaryHover : Theme.secondaryBg))
+            let fBorder = !canFld ? Theme.secondaryDisabledBorder : (customFld ? (fHover ? Theme.inputBorderFocus : Theme.softAccentBorder) : (fHover ? Theme.inputBorderHover : Theme.secondaryBorder))
+            fFill.setFill(); fPath.fill()
+            fBorder.setStroke(); fPath.stroke()
+
+            let fx0 = fRect.minX + 7, fy0 = fRect.midY - 3.8
+            (customFld ? Theme.accent : Theme.rgb(147, 197, 253)).setStroke()
+            let fp = NSBezierPath()
+            fp.lineWidth = 1.2; fp.lineCapStyle = .round; fp.lineJoinStyle = .round
+            fp.move(to: NSPoint(x: fx0, y: fy0 + 1.8))
+            fp.line(to: NSPoint(x: fx0, y: fy0))
+            fp.line(to: NSPoint(x: fx0 + 4, y: fy0))
+            fp.line(to: NSPoint(x: fx0 + 5, y: fy0 + 1.8))
+            fp.line(to: NSPoint(x: fx0 + 10.5, y: fy0 + 1.8))
+            fp.line(to: NSPoint(x: fx0 + 10.5, y: fy0 + 7.6))
+            fp.line(to: NSPoint(x: fx0, y: fy0 + 7.6))
+            fp.close(); fp.stroke()
+
+            let fTextCol = !canFld ? Theme.textSecondary : (customFld ? Theme.accent : Theme.textPrimary)
+            let fAttrs: [NSAttributedString.Key: Any] = [.font: btnFont, .foregroundColor: fTextCol, .paragraphStyle: trunc]
+            let fLabel = folderLeaf(it.folder)
+            let fSz = (fLabel as NSString).size(withAttributes: fAttrs)
+            (fLabel as NSString).draw(in: NSRect(x: fx0 + 14.5, y: fRect.minY + (fRect.height - fSz.height) / 2, width: max(10, fRect.maxX - (fx0 + 14.5) - 5), height: fSz.height + 2), withAttributes: fAttrs)
+
+            // Remove / Skip mini-button (×)
+            let rHover = isRowHover && hoverZone == 3
+            let rmPath = NSBezierPath(roundedRect: rRect.insetBy(dx: 0.5, dy: 0.5), xRadius: 5, yRadius: 5)
+            (rHover ? Theme.dangerHoverBg : Theme.secondaryBg).setFill(); rmPath.fill()
+            (rHover ? Theme.dangerHoverBorder : Theme.secondaryBorder).setStroke(); rmPath.stroke()
+            (rHover ? Theme.dangerText : Theme.textSecondary).setStroke()
+            let xp = NSBezierPath()
+            xp.lineWidth = 1.4; xp.lineCapStyle = .round
+            let xcx = rRect.midX, xcy = rRect.midY, d: CGFloat = 3.0
+            xp.move(to: NSPoint(x: xcx - d, y: xcy - d)); xp.line(to: NSPoint(x: xcx + d, y: xcy + d))
+            xp.move(to: NSPoint(x: xcx + d, y: xcy - d)); xp.line(to: NSPoint(x: xcx - d, y: xcy + d))
+            xp.stroke()
+
+            // 3. Middle title / URL
+            let titleX = pillRect.maxX + 9
+            let titleW = max(30, qRect.minX - titleX - 8)
+            let disp = it.displayTitle.isEmpty ? it.url : it.displayTitle
+            let tAttrs: [NSAttributedString.Key: Any] = [
+                .font: titleFont,
+                .foregroundColor: it.state == .completed ? Theme.textSecondary : Theme.textPrimary,
+                .paragraphStyle: trunc
+            ]
+            let tSz = (disp as NSString).size(withAttributes: tAttrs)
+            (disp as NSString).draw(in: NSRect(x: titleX, y: row.minY + (row.height - tSz.height) / 2, width: titleW, height: tSz.height + 2), withAttributes: tAttrs)
         }
     }
 }
