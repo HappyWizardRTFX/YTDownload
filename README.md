@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/images/hero-banner.png" alt="YTDownload — Fast, clean video & playlist downloader" width="100%"/>
+  <img src="docs/images/hero-banner.png" alt="YTDownload 3.0 — Fast, clean video, channel & AI dataset downloader" width="100%"/>
 </p>
 
 <p align="center">
@@ -9,8 +9,8 @@
 </p>
 
 <p align="center">
-  <b>Paste links. Pick quality. Click Download.</b><br/>
-  No ads · No subscriptions · No Python or FFmpeg setup — everything is already inside.
+  <b>Paste links or an entire channel. Pick quality &amp; smart compression. Click Download.</b><br/>
+  No ads · No system junk (portable) · No Python or FFmpeg setup — everything is already inside.
 </p>
 
 ---
@@ -19,19 +19,19 @@
 
 <p align="center">
   <b>Windows 10 / 11</b><br/>
-  <img src="docs/images/windows-en.png" alt="YTDownload on Windows" width="880"/>
+  <img src="docs/images/windows-en.png" alt="YTDownload 3.0 on Windows" width="880"/>
 </p>
 
 <p align="center">
   <b>macOS (Apple Silicon &amp; Intel Universal)</b><br/>
-  <img src="docs/images/macos-en.png" alt="YTDownload on macOS" width="880"/>
+  <img src="docs/images/macos-en.png" alt="YTDownload 3.0 on macOS" width="880"/>
 </p>
 
 <details>
 <summary><b>Multilingual UI Preview (8 Languages Built In)</b></summary>
 <br/>
 <p align="center">
-  <img src="docs/images/windows-uk.png" alt="YTDownload Ukrainian UI" width="860"/>
+  <img src="docs/images/windows-uk.png" alt="YTDownload 3.0 Ukrainian UI" width="860"/>
 </p>
 </details>
 
@@ -39,17 +39,17 @@
 
 ### What It Does
 
-- **Paste anything at once** — single videos, Shorts, full playlists, or 10 links glued together without spaces.
-- **Live preview cards** — see exact video resolution (`1920×1080`, `3840×2160`) and duration before downloading.
-- **Ready for editing or listening** — `MP4 (H.264 / H.265)`, `MOV (ProRes / DNxHR)`, `MKV`, `WebM`, `MP3`, `M4A`, `FLAC`, `WAV`, plus one-click **`No audio`** and **`Resolve`** (DaVinci Resolve CFR + HDR → SDR) toggles.
-- **Clean file naming** — keep original titles, append your own tag, or check **`Replace title`** for clean `01, 02, 03…` numbering.
-- **8 languages built in** — English, Українська, 한국어, Español, Deutsch, Français, 日本語, 中文.
+- **Paste anything at once** — single videos, Shorts, full playlists, **entire YouTube channels** (`Videos only`, `Shorts only`, `Streams only`, or `All`), or 10 links glued together without spaces.
+- **On-the-fly GPU video compression** — compress 4K / 1080p videos directly as they download (`Light`, `Balanced`, `Strong`, `Max`, or `Max 50 / 25 / 10 MB`) **without losing resolution**, accelerated by `NVIDIA NVENC`, `AMD AMF`, `Intel QSV`, or `Apple VideoToolbox`.
+- **AI Vision bulk mode (2,000+ videos)** — ultra-compact `AI Vision HD (720p · 5 fps)` and `AI Vision Tiny (480p · 4 fps)` presets shrink videos by up to **97%** while keeping screen UI & text crisp for AI vision analysis, complete with clean channel subfolders and automatic resume.
+- **Live resolution, duration & size estimate** — preview cards show exact pixel resolution (`1920×1080`, `3840×2160`), video count, and estimated disk size (`~MB / ~GB`) updated live as you change settings.
+- **Ready for editing or listening** — `MP4 (H.264 / H.265)`, `MOV (ProRes / DNxHR)`, `MKV`, `WebM`, `MP3`, `M4A`, `FLAC`, `WAV`, plus **`No audio`**, **`Resolve`** (DaVinci Resolve CFR + HDR → SDR), custom file naming, and **8 built-in languages**.
 
 ---
 
 ### Quick Start (30 seconds)
 
-- **Windows 10 / 11:** Unzip `YTDownload-Windows-x64.zip` anywhere → run **`YTDownload.exe`**.
+- **Windows 10 / 11:** Unzip `YTDownload-Windows-x64.zip` anywhere → run **`YTDownload.exe`**. Portable — zero files left in system folders.
 - **macOS (M1–M4 & Intel):** Open `YTDownload-macOS-Universal.dmg` → drag **`YTDownload.app`** to `Applications`.  
   *(First launch on macOS: right-click `YTDownload.app` → **Open**, or run `xattr -cr /Applications/YTDownload.app` once.)*
 

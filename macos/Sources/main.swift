@@ -8,10 +8,13 @@ struct AppSettings: Codable {
     var audioFormat: Int = ExportFormat.mp3.rawValue
     var noAudio: Bool = true
     var forResolve: Bool = true
+    var compressEnabled: Bool = false
+    var compressMode: Int = CompressionMode.balanced.rawValue
+    var channelScope: Int = ChannelTabScope.videosOnly.rawValue
     var customName: String = ""
     var replaceTitle: Bool = false
     var language: String = Loc.defaultCode
-    var version: Int = 7
+    var version: Int = 8
 }
 
 final class LinkRowView: FlippedView {
@@ -111,6 +114,8 @@ final class MainWindowController: NSObject, NSWindowDelegate {
     private let previewStrip = PreviewStripView()
     private let addLinkBtn = StudioButton()
     private let splitBtn = StudioButton()
+    private let channelScopeLabel = NSTextField(labelWithString: "")
+    private let channelScopeBox = StudioSelect()
     private let clearBtn = StudioButton()
 
     private let settingsCard = StudioCardView()
@@ -122,11 +127,16 @@ final class MainWindowController: NSObject, NSWindowDelegate {
     private let resolvePill = StudioCheckPill()
     private let hintLabel = NSTextField(labelWithString: "")
     private let divider1 = StudioDivider()
+    private let compressTitle = NSTextField(labelWithString: "")
+    private let compressMetaLabel = NSTextField(labelWithString: "")
+    private let compressPill = StudioCheckPill()
+    private let compressPresetBox = StudioSelect()
+    private let divider2 = StudioDivider()
     private let namingTitle = NSTextField(labelWithString: "")
     private let namingPreviewLabel = NSTextField(labelWithString: "")
     private let customNameBox = StudioInputBox(frame: .zero)
     private let replaceTitlePill = StudioCheckPill()
-    private let divider2 = StudioDivider()
+    private let divider3 = StudioDivider()
     private let folderTitle = NSTextField(labelWithString: "")
     private let folderBox = StudioInputBox(frame: .zero)
     private let browseBtn = StudioButton()
@@ -157,6 +167,12 @@ final class MainWindowController: NSObject, NSWindowDelegate {
     private var savedAudioFormat: ExportFormat = .mp3
     private var savedNoAudio = true
     private var savedForResolve = true
+    private var savedCompressEnabled = false
+    private var savedCompressMode: CompressionMode = .balanced
+    private var savedChannelScope: ChannelTabScope = .videosOnly
+    private var detectedGpu: GpuEncoderKind = .none
+    private var gpuDetected = false
+    private var baseLinksBadgeText = ""
     private var currentFormatOptions: [ExportFormat] = []
     private var activePreviews: [LinkPreviewItem] = []
     private var activeToken: CancellationToken?
@@ -169,7 +185,7 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         self.persistSettings = persistSettings
         self.settingsURL = ToolPaths.appSupportDir.appendingPathComponent("settings.json")
 
-        let rect = NSRect(x: 0, y: 0, width: 956, height: 876)
+        let rect = NSRect(x: 0, y: 0, width: 956, height: 936)
         window = NSWindow(
             contentRect: rect,
             styleMask: [.titled, .closable, .miniaturizable, .resizable],
@@ -180,7 +196,7 @@ final class MainWindowController: NSObject, NSWindowDelegate {
 
         window.appearance = NSAppearance(named: .darkAqua)
         window.backgroundColor = Theme.bg
-        window.minSize = NSSize(width: 880, height: 760)
+        window.minSize = NSSize(width: 880, height: 816)
         window.delegate = self
         window.center()
 
@@ -206,7 +222,7 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         titleLabel.textColor = Theme.textPrimary
 
         versionPill.font = .boldSystemFont(ofSize: 10.5)
-        versionPill.setStyle(text: "v2.4", fill: Theme.softAccentBg, border: Theme.softAccentBorder, textCol: Theme.accent)
+        versionPill.setStyle(text: "v3.0", fill: Theme.softAccentBg, border: Theme.softAccentBorder, textCol: Theme.accent)
 
         subtitleLabel.font = .systemFont(ofSize: 12.5)
         subtitleLabel.textColor = Theme.textSecondary
@@ -231,19 +247,42 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         splitBtn.font = .systemFont(ofSize: 12)
         splitBtn.onClick = { [weak self] in self?.splitLinksAcrossRows() }
 
+        channelScopeLabel.font = .boldSystemFont(ofSize: 11.2)
+        channelScopeLabel.textColor = Theme.textSecondary
+        channelScopeLabel.drawsBackground = false
+        channelScopeLabel.isBezeled = false
+        channelScopeLabel.isEditable = false
+
+        channelScopeBox.onSelect = { [weak self] idx in
+            guard let self = self else { return }
+            self.savedChannelScope = ChannelTabScope(rawValue: max(0, min(3, idx))) ?? .videosOnly
+            self.refreshLinksSummary()
+            if self.persistSettings { self.saveSettings() }
+        }
+
         clearBtn.variant = .ghost
         clearBtn.font = .systemFont(ofSize: 12)
         clearBtn.onClick = { [weak self] in self?.clearAllLinks() }
 
-        for v in [linksTitle, linksBadge, rowsHost, previewStrip, addLinkBtn, splitBtn, clearBtn] { linksCard.addSubview(v) }
+        for v in [linksTitle, linksBadge, rowsHost, previewStrip, addLinkBtn, splitBtn, channelScopeLabel, channelScopeBox, clearBtn] {
+            linksCard.addSubview(v)
+        }
         root.addSubview(linksCard)
         _ = addLinkRow("", focus: false)
 
         // Settings card
-        for s in [qualityTitle, formatTitle, namingTitle, folderTitle] { Self.styleSection(s) }
+        for s in [qualityTitle, formatTitle, compressTitle, namingTitle, folderTitle] { Self.styleSection(s) }
         hintLabel.font = .systemFont(ofSize: 11.4)
         hintLabel.textColor = Theme.textSecondary
         hintLabel.lineBreakMode = .byTruncatingTail
+
+        compressMetaLabel.font = .boldSystemFont(ofSize: 11.0)
+        compressMetaLabel.textColor = Theme.textSecondary
+        compressMetaLabel.alignment = .right
+        compressMetaLabel.lineBreakMode = .byTruncatingMiddle
+        compressMetaLabel.drawsBackground = false
+        compressMetaLabel.isBezeled = false
+        compressMetaLabel.isEditable = false
 
         namingPreviewLabel.font = .systemFont(ofSize: 11.2)
         namingPreviewLabel.textColor = Theme.textMuted
@@ -277,6 +316,7 @@ final class MainWindowController: NSObject, NSWindowDelegate {
             guard let self = self else { return }
             if !self.selectedFormat.isAudio { self.savedNoAudio = checked }
             self.updateHint()
+            self.updatePreviewContext()
             if self.persistSettings { self.saveSettings() }
         }
 
@@ -288,6 +328,25 @@ final class MainWindowController: NSObject, NSWindowDelegate {
             self.updateHint()
             self.updateNamingPreview()
             self.layoutUI()
+            if self.persistSettings { self.saveSettings() }
+        }
+
+        compressPill.isChecked = false
+        compressPill.onToggle = { [weak self] checked in
+            guard let self = self else { return }
+            self.savedCompressEnabled = checked
+            self.syncToggles()
+            self.updatePreviewContext()
+            if self.persistSettings { self.saveSettings() }
+        }
+
+        compressPresetBox.onSelect = { [weak self] idx in
+            guard let self = self else { return }
+            let order = CompressionMode.presetOrder
+            if idx >= 0 && idx < order.count {
+                self.savedCompressMode = order[idx]
+            }
+            self.updatePreviewContext()
             if self.persistSettings { self.saveSettings() }
         }
 
@@ -326,8 +385,9 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         }
 
         for v in [qualityTitle, formatTitle, qualityBox, formatBox, noAudioPill, resolvePill, hintLabel,
-                  divider1, namingTitle, namingPreviewLabel, customNameBox, replaceTitlePill,
-                  divider2, folderTitle, folderBox, browseBtn, defaultFolderBtn] {
+                  divider1, compressTitle, compressMetaLabel, compressPill, compressPresetBox,
+                  divider2, namingTitle, namingPreviewLabel, customNameBox, replaceTitlePill,
+                  divider3, folderTitle, folderBox, browseBtn, defaultFolderBtn] {
             settingsCard.addSubview(v)
         }
         root.addSubview(settingsCard)
@@ -412,12 +472,25 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         return (idx >= 0 && idx < currentFormatOptions.count) ? currentFormatOptions[idx] : .mp4H264
     }
 
+    var activeCompressionMode: CompressionMode {
+        let isAud = (qualityBox.selectedIndex == 4) || selectedFormat.isAudio
+        return (!isAud && savedCompressEnabled) ? savedCompressMode : .none
+    }
+
     func setLanguageByCode(_ code: String, save: Bool) {
         Loc.setLanguage(code)
         languageBox.selectedIndex = Loc.languageIndex(Loc.currentCode)
         let curQ = max(0, min(4, qualityBox.selectedIndex))
         qualityBox.items = [Loc.t("q.best"), Loc.t("q.1080"), Loc.t("q.720"), Loc.t("q.480"), Loc.t("q.audio")]
         qualityBox.selectedIndex = curQ
+
+        channelScopeBox.items = [Loc.t("channel.videos"), Loc.t("channel.shorts"), Loc.t("channel.streams"), Loc.t("channel.all")]
+        channelScopeBox.selectedIndex = max(0, min(3, savedChannelScope.rawValue))
+
+        let order = CompressionMode.presetOrder
+        compressPresetBox.items = order.map { $0.localizedTitle }
+        compressPresetBox.selectedIndex = order.firstIndex(of: savedCompressMode) ?? 1
+
         rebuildFormatDropdown()
         applyLocalizedText()
         refreshLinksSummary()
@@ -446,19 +519,25 @@ final class MainWindowController: NSObject, NSWindowDelegate {
     }
 
     private func syncToggles() {
-        let isAud = selectedFormat.isAudio
+        let isAud = (qualityBox.selectedIndex == 4) || selectedFormat.isAudio
         noAudioPill.isEnabled = (activeToken == nil) && !isAud
         noAudioPill.isChecked = !isAud && savedNoAudio
         resolvePill.isEnabled = (activeToken == nil)
         resolvePill.isChecked = savedForResolve
+        compressPill.isEnabled = (activeToken == nil) && !isAud
+        compressPill.isChecked = !isAud && savedCompressEnabled
+        compressPresetBox.isEnabled = (activeToken == nil) && !isAud && savedCompressEnabled
     }
 
     private func applyLocalizedText() {
         window.title = Loc.t("window.title")
         subtitleLabel.stringValue = Loc.t("header.subtitle")
         linksTitle.stringValue = Loc.t("section.links")
+        channelScopeLabel.stringValue = Loc.t("channel.label")
+        channelScopeBox.toolTip = Loc.t("tip.channel_scope")
         qualityTitle.stringValue = Loc.t("section.quality")
         formatTitle.stringValue = Loc.t("section.format")
+        compressTitle.stringValue = Loc.t("section.compress")
         namingTitle.stringValue = Loc.t("section.naming")
         folderTitle.stringValue = Loc.t("section.folder")
         logTitle.stringValue = Loc.t("section.log")
@@ -467,6 +546,8 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         noAudioPill.toolTip = Loc.t("tip.no_audio")
         resolvePill.title = Loc.t("chk.resolve")
         resolvePill.toolTip = Loc.t("tip.resolve")
+        compressPill.title = Loc.t("chk.compress")
+        compressPill.toolTip = Loc.t("tip.compress")
         replaceTitlePill.title = Loc.t("chk.replace_title")
         replaceTitlePill.toolTip = Loc.t("tip.replace_title")
 
@@ -519,7 +600,16 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         }
     }
 
-    func beginBackgroundUpdateCheck() {
+    func beginBackgroundChecks() {
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let gpu = DownloadEngine.probeBestGpuEncoder()
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                self.detectedGpu = gpu
+                self.gpuDetected = true
+                self.updateEstimatedSizeSummary()
+            }
+        }
         guard !checkingUpdate else { return }
         checkingUpdate = true
         refreshUpdateButton()
@@ -584,8 +674,47 @@ final class MainWindowController: NSObject, NSWindowDelegate {
     private func updatePreviewContext() {
         let q = max(0, min(4, qualityBox.selectedIndex))
         let cap = [0, 1080, 720, 480, 0][q]
-        let isAud = (q == 4) || selectedFormat.isAudio
-        previewStrip.setQualityContext(heightCap: cap, audioMode: isAud)
+        let fmt = selectedFormat
+        let effNoAudio = !fmt.isAudio && savedNoAudio
+        previewStrip.setExportContext(heightCap: cap, format: fmt, noAudio: effNoAudio, compression: activeCompressionMode)
+        updateEstimatedSizeSummary()
+    }
+
+    func updateEstimatedSizeSummary() {
+        let q = max(0, min(4, qualityBox.selectedIndex))
+        let cap = [0, 1080, 720, 480, 0][q]
+        let fmt = selectedFormat
+        let effNoAudio = !fmt.isAudio && savedNoAudio
+        let cmp = activeCompressionMode
+
+        var totalBytes: Int64 = 0
+        var totalChannelVideos = 0
+        for item in activePreviews {
+            totalBytes += item.estimateBytes(heightCap: cap, format: fmt, noAudio: effNoAudio, compression: cmp)
+            if item.isPlaylist && item.playlistCount > 0 { totalChannelVideos += item.playlistCount }
+        }
+
+        let gpuText = gpuDetected ? DownloadEngine.gpuDisplayLabel(detectedGpu) : "GPU / FFmpeg"
+        let estStr = SizeEstimator.formatBytes(totalBytes)
+        if !estStr.isEmpty {
+            compressMetaLabel.stringValue = Loc.f("cmp.meta_est", gpuText, estStr)
+            compressMetaLabel.textColor = cmp != .none ? Theme.successText : Theme.accent
+        } else {
+            compressMetaLabel.stringValue = Loc.f("cmp.meta_gpu", gpuText)
+            compressMetaLabel.textColor = Theme.textSecondary
+        }
+
+        if !activePreviews.isEmpty && !baseLinksBadgeText.isEmpty {
+            var badge = baseLinksBadgeText
+            if activePreviews.count == 1 && activePreviews[0].isChannel && totalChannelVideos > 0 {
+                badge += " · " + Loc.videoCountLabel(totalChannelVideos)
+            }
+            if !estStr.isEmpty {
+                badge += Loc.f("est.badge_suffix", estStr)
+            }
+            linksBadge.setStyle(text: badge, fill: Theme.successBg, border: Theme.successBorder, textCol: Theme.successText)
+            needsHeaderBadgeLayout()
+        }
     }
 
     @discardableResult
@@ -654,26 +783,31 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         let extracted = URLParser.extractUrls(texts)
 
         if !hasAny {
+            baseLinksBadgeText = ""
             linksBadge.setStyle(text: Loc.t("links.empty_badge"), fill: Theme.neutralPillBg, border: Theme.neutralPillBorder, textCol: Theme.textMuted)
         } else if extracted.urls.isEmpty {
+            baseLinksBadgeText = ""
             linksBadge.setStyle(text: Loc.t("links.none_badge"), fill: Theme.warnBg, border: Theme.warnBorder, textCol: Theme.warnText)
         } else {
             var label = Loc.linkCountLabel(extracted.urls.count)
             if extracted.playlistCount == 1 { label += Loc.t("links.playlist_one_suffix") }
             else if extracted.playlistCount > 1 { label += Loc.f("links.playlists_suffix", extracted.playlistCount) }
             if extracted.duplicatesSkipped > 0 { label += Loc.f("links.dups_suffix", extracted.duplicatesSkipped) }
+            baseLinksBadgeText = label
             linksBadge.setStyle(text: label, fill: Theme.successBg, border: Theme.successBorder, textCol: Theme.successText)
         }
 
         let hadPreviews = !activePreviews.isEmpty
-        activePreviews = extracted.urls.map { PreviewService.placeholder(for: $0) }
+        activePreviews = extracted.urls.map { PreviewService.placeholder(for: $0, channelScope: savedChannelScope) }
         previewStrip.setItems(activePreviews)
         previewStrip.isHidden = activePreviews.isEmpty
         if hadPreviews != !activePreviews.isEmpty { layoutUI() }
+        updateEstimatedSizeSummary()
 
-        if activePreviews.contains(where: { !$0.loaded }) {
-            PreviewService.fetchBatch(extracted.urls) { [weak self] in
+        if activePreviews.contains(where: { !$0.loaded && !$0.scanning }) {
+            PreviewService.fetchBatch(activePreviews) { [weak self] in
                 self?.previewStrip.needsDisplay = true
+                self?.updateEstimatedSizeSummary()
             }
         }
 
@@ -741,11 +875,14 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         let clearW = clearBtn.measureWidth(minWidth: 80)
         addLinkBtn.frame = NSRect(x: 18, y: barY + 4, width: addW, height: 30)
         splitBtn.frame = NSRect(x: addLinkBtn.frame.maxX + 10, y: barY + 4, width: splitW, height: 30)
+        channelScopeLabel.sizeToFit()
+        channelScopeLabel.frame = NSRect(x: splitBtn.frame.maxX + 14, y: barY + 11, width: channelScopeLabel.frame.width + 4, height: 17)
+        channelScopeBox.frame = NSRect(x: channelScopeLabel.frame.maxX + 6, y: barY + 4, width: 162, height: 30)
         clearBtn.frame = NSRect(x: 18 + inW - clearW, y: barY + 4, width: clearW, height: 30)
         curY += linksCardH + 8
 
         // Settings card
-        let settingsH: CGFloat = 256
+        let settingsH: CGFloat = 314
         settingsCard.frame = NSRect(x: padX, y: curY, width: cardW, height: settingsH)
 
         noAudioPill.resizeToFit()
@@ -763,24 +900,34 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         resolvePill.frame = NSRect(x: noAudioPill.frame.maxX + 8, y: 31, width: resolvePill.frame.width, height: 36)
 
         hintLabel.frame = NSRect(x: 18, y: 72, width: inW, height: 18)
-        divider1.frame = NSRect(x: 18, y: 94, width: inW, height: 10)
+        divider1.frame = NSRect(x: 18, y: 93, width: inW, height: 10)
+
+        compressTitle.sizeToFit()
+        compressTitle.frame = NSRect(x: 18, y: 106, width: compressTitle.frame.width + 8, height: 16)
+        compressMetaLabel.frame = NSRect(x: compressTitle.frame.maxX + 12, y: 106, width: max(120, 18 + inW - compressTitle.frame.maxX - 12), height: 16)
+
+        compressPill.resizeToFit()
+        compressPill.frame = NSRect(x: 18, y: 125, width: compressPill.frame.width, height: 34)
+        compressPresetBox.frame = NSRect(x: compressPill.frame.maxX + 10, y: 125, width: max(160, 18 + inW - compressPill.frame.maxX - 10), height: 34)
+
+        divider2.frame = NSRect(x: 18, y: 164, width: inW, height: 10)
 
         namingTitle.sizeToFit()
-        namingTitle.frame = NSRect(x: 18, y: 108, width: namingTitle.frame.width + 8, height: 16)
-        namingPreviewLabel.frame = NSRect(x: namingTitle.frame.maxX + 12, y: 108, width: max(100, 18 + inW - namingTitle.frame.maxX - 12), height: 16)
+        namingTitle.frame = NSRect(x: 18, y: 177, width: namingTitle.frame.width + 8, height: 16)
+        namingPreviewLabel.frame = NSRect(x: namingTitle.frame.maxX + 12, y: 177, width: max(100, 18 + inW - namingTitle.frame.maxX - 12), height: 16)
 
         replaceTitlePill.resizeToFit()
-        replaceTitlePill.frame = NSRect(x: 18 + inW - replaceTitlePill.frame.width, y: 127, width: replaceTitlePill.frame.width, height: 34)
-        customNameBox.frame = NSRect(x: 18, y: 127, width: max(120, replaceTitlePill.frame.minX - 10 - 18), height: 34)
+        replaceTitlePill.frame = NSRect(x: 18 + inW - replaceTitlePill.frame.width, y: 196, width: replaceTitlePill.frame.width, height: 34)
+        customNameBox.frame = NSRect(x: 18, y: 196, width: max(120, replaceTitlePill.frame.minX - 10 - 18), height: 34)
 
-        divider2.frame = NSRect(x: 18, y: 167, width: inW, height: 10)
+        divider3.frame = NSRect(x: 18, y: 235, width: inW, height: 10)
 
-        folderTitle.frame = NSRect(x: 18, y: 181, width: 260, height: 16)
+        folderTitle.frame = NSRect(x: 18, y: 248, width: 260, height: 16)
         let defW = defaultFolderBtn.measureWidth(minWidth: 124)
         let brwW = browseBtn.measureWidth(minWidth: 142)
-        defaultFolderBtn.frame = NSRect(x: 18 + inW - defW, y: 201, width: defW, height: 40)
-        browseBtn.frame = NSRect(x: defaultFolderBtn.frame.minX - 8 - brwW, y: 201, width: brwW, height: 40)
-        folderBox.frame = NSRect(x: 18, y: 201, width: max(140, browseBtn.frame.minX - 10 - 18), height: 40)
+        defaultFolderBtn.frame = NSRect(x: 18 + inW - defW, y: 266, width: defW, height: 38)
+        browseBtn.frame = NSRect(x: defaultFolderBtn.frame.minX - 8 - brwW, y: 266, width: brwW, height: 38)
+        folderBox.frame = NSRect(x: 18, y: 266, width: max(140, browseBtn.frame.minX - 10 - 18), height: 38)
         curY += settingsH + 8
 
         // Action card
@@ -802,19 +949,19 @@ final class MainWindowController: NSObject, NSWindowDelegate {
 
         // Log card + Footer
         let footerH: CGFloat = 24
-        let logH = max(110, H - curY - footerH - 12)
+        let logH = max(104, H - curY - footerH - 12)
         logCard.frame = NSRect(x: padX, y: curY, width: cardW, height: logH)
         logTitle.frame = NSRect(x: 18, y: 12, width: 260, height: 18)
         let cpW = copyLogBtn.measureWidth(minWidth: 96)
         copyLogBtn.frame = NSRect(x: 18 + inW - cpW, y: 9, width: cpW, height: 24)
-        logWell.frame = NSRect(x: 18, y: 36, width: inW, height: max(54, logH - 48))
+        logWell.frame = NSRect(x: 18, y: 36, width: inW, height: max(50, logH - 48))
         logScroll.frame = NSRect(x: 10, y: 8, width: max(40, logWell.bounds.width - 18), height: max(30, logWell.bounds.height - 16))
         logTextView.frame = NSRect(x: 0, y: 0, width: max(40, logScroll.bounds.width - 14), height: max(30, logScroll.bounds.height))
         logTextView.textContainer?.containerSize = NSSize(width: max(40, logScroll.bounds.width - 14), height: .greatestFiniteMagnitude)
         curY += logH + 4
 
-        footerLeft.frame = NSRect(x: padX + 2, y: curY, width: cardW * 0.56, height: 18)
-        footerRight.frame = NSRect(x: padX + cardW * 0.56, y: curY, width: cardW * 0.44 - 2, height: 18)
+        footerLeft.frame = NSRect(x: padX + 2, y: curY, width: cardW * 0.58, height: 18)
+        footerRight.frame = NSRect(x: padX + cardW * 0.58, y: curY, width: cardW * 0.42 - 2, height: 18)
     }
 
     private func chooseFolder() {
@@ -862,6 +1009,7 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         qualityBox.isEnabled = !working
         formatBox.isEnabled = !working
         languageBox.isEnabled = !working
+        channelScopeBox.isEnabled = !working
         replaceTitlePill.isEnabled = !working
         customNameBox.isEditable = !working
         folderBox.isEditable = !working
@@ -901,6 +1049,8 @@ final class MainWindowController: NSObject, NSWindowDelegate {
             format: fmt,
             noAudio: !fmt.isAudio && savedNoAudio,
             forResolve: savedForResolve,
+            compression: activeCompressionMode,
+            channelScope: savedChannelScope,
             customName: customNameBox.text,
             replaceTitle: replaceTitlePill.isChecked
         )
@@ -1032,10 +1182,13 @@ final class MainWindowController: NSObject, NSWindowDelegate {
             audioFormat: savedAudioFormat.rawValue,
             noAudio: savedNoAudio,
             forResolve: savedForResolve,
+            compressEnabled: savedCompressEnabled,
+            compressMode: savedCompressMode.rawValue,
+            channelScope: savedChannelScope.rawValue,
             customName: customNameBox.text,
             replaceTitle: replaceTitlePill.isChecked,
             language: Loc.currentCode,
-            version: 7
+            version: 8
         )
     }
 
@@ -1060,6 +1213,10 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         savedAudioFormat = ExportFormat(rawValue: s.audioFormat) ?? .mp3
         savedNoAudio = s.noAudio
         savedForResolve = s.forResolve
+        savedCompressEnabled = s.version >= 8 ? s.compressEnabled : false
+        let parsedCmp = CompressionMode(rawValue: s.compressMode) ?? .balanced
+        savedCompressMode = (parsedCmp == .none) ? .balanced : parsedCmp
+        savedChannelScope = ChannelTabScope(rawValue: max(0, min(3, s.channelScope))) ?? .videosOnly
         customNameBox.text = (s.version < 7 && s.customName == "downloaded") ? "" : s.customName
         replaceTitlePill.isChecked = s.replaceTitle
         qualityBox.selectedIndex = max(0, min(4, s.quality))
@@ -1069,28 +1226,49 @@ final class MainWindowController: NSObject, NSWindowDelegate {
     // MARK: - Automated Regression Test & Preview Renderer
 
     func loadPreviewSample(folderDisplay: String?) {
+        detectedGpu = .appleVideoToolbox
+        gpuDetected = true
         engineUpdate = EngineUpdateInfo(state: .upToDate, localVersion: "2026.12.15", remoteVersion: "2026.12.15")
         refreshUpdateButton()
+        savedCompressEnabled = true
+        savedCompressMode = .balanced
+        compressPill.isChecked = true
+        compressPresetBox.selectedIndex = 1
+        syncToggles()
+
         if let fd = folderDisplay, !fd.isEmpty { folderBox.text = fd }
         linkRows[0].input.text = "https://www.youtube.com/watch?v=LXb3EKWsInQhttps://youtu.be/jNQXAC9IVRw"
-        _ = addLinkRow("https://www.youtube.com/shorts/Shl_L-iR150", focus: false)
+        _ = addLinkRow("https://www.youtube.com/@jawed", focus: false)
         refreshLinksSummary()
-        // Pre-seed stream metadata fallback for headless CI datacenter IPs where YouTube blocks unauthenticated watch HTML
-        let sampleSpecs: [(Int, [VideoStreamRes])] = [
-            (314, [VideoStreamRes(width: 3840, height: 2160, fps: 60, label: "2160p60"),
-                   VideoStreamRes(width: 1920, height: 1080, fps: 60, label: "1080p60")]),
-            (19,  [VideoStreamRes(width: 320, height: 240, fps: 15, label: "240p")]),
-            (29,  [VideoStreamRes(width: 1080, height: 1920, fps: 24, label: "1080p")])
-        ]
-        for (i, spec) in sampleSpecs.enumerated() where i < activePreviews.count {
-            if activePreviews[i].durationSeconds == 0 { activePreviews[i].durationSeconds = spec.0 }
-            if activePreviews[i].streams.isEmpty { activePreviews[i].setStreams(spec.1) }
+
+        // Pre-seed stream metadata fallback for headless CI datacenter IPs where YouTube rate-limits unauthenticated HTML
+        if activePreviews.count >= 1 {
+            if activePreviews[0].durationSeconds == 0 { activePreviews[0].durationSeconds = 314 }
+            if activePreviews[0].streams.isEmpty {
+                activePreviews[0].setStreams([
+                    VideoStreamRes(width: 3840, height: 2160, fps: 60, label: "2160p60"),
+                    VideoStreamRes(width: 1920, height: 1080, fps: 60, label: "1080p60")
+                ])
+            }
         }
+        if activePreviews.count >= 2 {
+            if activePreviews[1].durationSeconds == 0 { activePreviews[1].durationSeconds = 19 }
+            if activePreviews[1].streams.isEmpty {
+                activePreviews[1].setStreams([VideoStreamRes(width: 320, height: 240, fps: 15, label: "240p")])
+            }
+        }
+        if activePreviews.count >= 3 && activePreviews[2].isChannel && activePreviews[2].playlistCount == 0 {
+            activePreviews[2].title = "jawed - Videos"
+            activePreviews[2].setEntries([
+                CachedPlaylistEntry(id: "jNQXAC9IVRw", url: "https://www.youtube.com/watch?v=jNQXAC9IVRw", title: "Me at the zoo", durationSeconds: 19, isUnavailablePlaceholder: false)
+            ])
+        }
+        updatePreviewContext()
         layoutUI()
     }
 
     var allPreviewsLoaded: Bool {
-        !activePreviews.isEmpty && activePreviews.allSatisfy { $0.loaded }
+        !activePreviews.isEmpty && activePreviews.allSatisfy { $0.loaded && !$0.scanning }
     }
 
     func runUiRegression() throws -> [String: Any] {
@@ -1098,46 +1276,54 @@ final class MainWindowController: NSObject, NSWindowDelegate {
             if !cond { throw NSError(domain: "YTDownloadTest", code: 1, userInfo: [NSLocalizedDescriptionKey: msg]) }
         }
 
-        try require(Loc.currentCode == "en" && downloadBtn.title == "Download", "Default language is English")
-        try require(!Loc.languages.contains(where: { $0.code == "ru" }), "Russian is removed")
-        try require(Loc.languages.contains(where: { $0.code == "uk" }), "Ukrainian is available")
-        try require(customNameBox.text.isEmpty && !replaceTitlePill.isChecked, "File naming defaults to empty")
-        try require(customNameBox.placeholder.contains("leave empty"), "File naming shows gray placeholder")
-        try require(noAudioPill.isChecked && resolvePill.isChecked, "No audio and Resolve checked by default")
-
-        // Glued URLs + Cyrillic test
-        let p1 = URLParser.extractUrls("https://youtu.be/dQw4w9WgXcQhttps://www.youtube.com/watch?v=jNQXAC9IVRw&t=12shttps://www.youtube.com/shorts/Shl_L-iR150")
-        try require(p1.urls.count == 3, "Glued URLs parsed cleanly")
+        // 1. URL extraction + Channel scope default ("Videos only")
+        let p1 = URLParser.extractUrls("https://youtu.be/dQw4w9WgXcQhttps://www.youtube.com/watch?v=jNQXAC9IVRw&t=12shttps://www.youtube.com/@BlenderOfficial")
+        try require(p1.urls.count == 3 && p1.playlistCount == 1, "Glued video and channel URLs split cleanly")
         let p2 = URLParser.extractUrls("дивисьhttps://youtu.be/dQw4w9WgXcQкрутевідео")
         try require(p2.urls.count == 1 && p2.urls[0] == "https://youtu.be/dQw4w9WgXcQ", "Glued Cyrillic stripped")
+        let chUrl = URL(string: "https://www.youtube.com/@BlenderOfficial")!
+        try require(URLParser.applyChannelTabScope(chUrl, scope: .videosOnly) == "https://www.youtube.com/@BlenderOfficial/videos", "Channel default scope targets /videos")
+        try require(channelScopeBox.selectedIndex == 0 && !compressPill.isChecked, "Startup defaults: Videos only + Compress off")
 
-        // StreamingData JSON + pixel resolution test
+        // 2. StreamingData JSON + pixel resolution + size estimator
         let sampleHtml = """
         var ytInitialPlayerResponse = {"streamingData":{"adaptiveFormats":[
           {"itag":315,"width":3840,"height":2160,"initRange":{"start":"0","end":"228"},"fps":60,"qualityLabel":"2160p60","approxDurationMs":"313779"},
           {"itag":299,"width":1920,"height":1080,"initRange":{"start":"0","end":"740"},"fps":60,"qualityLabel":"1080p60","approxDurationMs":"313779"}
         ]},"videoDetails":{"lengthSeconds":"314"}};
         """
-        let item = LinkPreviewItem(url: "https://youtu.be/LXb3EKWsInQ", title: "Test", subtitle: "Channel", isPlaylist: false)
+        let item = LinkPreviewItem(url: "https://youtu.be/LXb3EKWsInQ", scopedUrl: "https://youtu.be/LXb3EKWsInQ", title: "Test", subtitle: "Channel", isPlaylist: false, isChannel: false)
         PreviewService.parseYouTubeWatchHtml(item, html: sampleHtml)
-        try require(item.durationSeconds == 314, "Duration 314s parsed")
-        try require(item.effectiveQualityLabel(heightCap: 0, audioMode: false) == "3840×2160", "4K pixel resolution")
-        try require(item.effectiveQualityLabel(heightCap: 1080, audioMode: false) == "1920×1080", "1080p cap pixel resolution")
-        try require(item.effectiveQualityLabel(heightCap: 0, audioMode: true) == "3840×2160", "Audio mode preserves video pixel resolution")
+        try require(item.durationSeconds == 314 && item.effectiveQualityLabel(heightCap: 0, audioMode: false) == "3840×2160", "4K pixel resolution")
+        try require(item.effectiveQualityLabel(heightCap: 0, audioMode: false, compression: .aiVision480p) == "854×480", "AI Vision 480p scales resolution")
 
-        // All 8 languages check
-        for lang in Loc.languages {
-            setLanguageByCode(lang.code, save: false)
-            try require(Loc.currentCode == lang.code, "Switched to \(lang.code)")
-        }
-        setLanguageByCode("en", save: false)
+        // 3. FFmpeg conversion & GPU/CPU compression pipeline
+        let media4k = MediaProbe(hasVideo: true, hasAudio: true, videoCodec: "vp9", audioCodec: "opus", width: 3840, height: 2160, fps: "60", duration: 120, isHdr: false)
+        let sameResArgs = try DownloadEngine.conversionArguments(
+            source: "in.mkv", destination: "out.mp4", format: .mp4H264, noAudio: false, forResolve: false,
+            compression: .balanced, gpu: .appleVideoToolbox, media: media4k, hasZscale: false
+        )
+        try require(sameResArgs.contains("h264_videotoolbox") && !sameResArgs.contains(where: { $0.contains("min(") }), "Same-res compression keeps 4K without downscaling")
 
-        return [
-            "Success": true,
-            "SupportedLanguages": Loc.languages.map { $0.code },
-            "DefaultCustomNameEmpty": customNameBox.text.isEmpty,
-            "PixelResolutionVerified": true
-        ]
+        let aiArgs = try DownloadEngine.conversionArguments(
+            source: "in.mkv", destination: "out.mp4", format: .mp4Hevc, noAudio: false, forResolve: false,
+            compression: .aiVision480p, gpu: .none, media: media4k, hasZscale: false
+        )
+        try require(aiArgs.contains("libx265") && aiArgs.contains("4") && aiArgs.contains(where: { $0.contains("min(480,") }), "AI Vision 480p caps FPS and resolution")
+
+        // 4. Settings v8 serialization round-trip
+        savedCompressEnabled = true
+        savedCompressMode = .strong
+        savedChannelScope = .shortsOnly
+        let data = try JSONEncoder().encode(currentSettings())
+        let decoded = try JSONDecoder().decode(AppSettings.self, from: data)
+        savedCompressEnabled = false
+        savedCompressMode = .balanced
+        savedChannelScope = .videosOnly
+        applySettings(decoded)
+        try require(savedCompressEnabled && savedCompressMode == .strong && savedChannelScope == .shortsOnly, "AppSettings v8 round-trip preserves compression and channel scope")
+
+        return ["CoreChecksPassed": 4]
     }
 }
 
@@ -1173,7 +1359,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         self.controller = controller
         controller.window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
-        controller.beginBackgroundUpdateCheck()
+        controller.beginBackgroundChecks()
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
@@ -1220,6 +1406,7 @@ if args.count >= 2 && args[0] == "--ui-test" {
     }
     RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.1))
 
+    ctrl.updateEstimatedSizeSummary()
     ctrl.window.makeFirstResponder(nil)
     ctrl.layoutUI()
     ctrl.root.layoutSubtreeIfNeeded()

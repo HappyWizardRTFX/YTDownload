@@ -1,6 +1,7 @@
 using System;
 using System.Collections;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Globalization;
@@ -27,13 +28,19 @@ namespace YTDownload
     internal sealed class LinkPreviewItem
     {
         public string Url;
+        public string ScopedUrl;
         public string Title;
         public string Subtitle;
         public Bitmap Thumbnail;
         public int DurationSeconds;
         public int PlaylistCount;
+        public long TotalDurationSeconds;
         public readonly List<VideoStreamRes> Streams = new List<VideoStreamRes>();
+        public readonly List<CachedPlaylistEntry> ScannedEntries = new List<CachedPlaylistEntry>();
         public bool IsPlaylist;
+        public bool IsChannel;
+        public bool Scanning;
+        public bool TabEmpty;
         public bool Loaded;
 
         public static string FormatDuration(int seconds)
@@ -55,35 +62,102 @@ namespace YTDownload
             return (s.Width > 0 && s.Height > 0) ? Math.Min(s.Width, s.Height) : Math.Max(s.Width, s.Height);
         }
 
-        // Computes the effective pixel resolution (e.g. 1920×1080) that corresponds to the selected Quality cap.
-        public string EffectiveQualityLabel(int heightCap, bool audioMode)
+        VideoStreamRes ChooseStream(int heightCap)
         {
-            if (IsPlaylist) {
-                return PlaylistCount > 0 ? Loc.F("preview.videos_count", PlaylistCount) : "";
-            }
             lock (Streams) {
-                if (Streams.Count == 0) {
-                    return audioMode ? Loc.T("preview.audio_tag") : "";
-                }
-                VideoStreamRes chosen;
+                if (Streams.Count == 0) return default(VideoStreamRes);
                 if (heightCap <= 0) {
-                    chosen = Streams
+                    return Streams
                         .OrderByDescending(s => EffectiveRes(s))
                         .ThenByDescending(s => Math.Max(s.Width, s.Height))
                         .ThenByDescending(s => s.Fps)
                         .First();
-                } else {
-                    var matching = Streams.Where(s => EffectiveRes(s) <= heightCap)
-                        .OrderByDescending(s => EffectiveRes(s))
-                        .ThenByDescending(s => Math.Max(s.Width, s.Height))
-                        .ThenByDescending(s => s.Fps)
-                        .ToList();
-                    chosen = matching.Count > 0
-                        ? matching[0]
-                        : Streams.OrderBy(s => EffectiveRes(s)).ThenBy(s => Math.Max(s.Width, s.Height)).First();
                 }
-                return FormatStreamResolution(chosen);
+                var matching = Streams.Where(s => EffectiveRes(s) <= heightCap)
+                    .OrderByDescending(s => EffectiveRes(s))
+                    .ThenByDescending(s => Math.Max(s.Width, s.Height))
+                    .ThenByDescending(s => s.Fps)
+                    .ToList();
+                return matching.Count > 0
+                    ? matching[0]
+                    : Streams.OrderBy(s => EffectiveRes(s)).ThenBy(s => Math.Max(s.Width, s.Height)).First();
             }
+        }
+
+        public string EffectiveQualityLabel(int heightCap, bool audioMode)
+        {
+            return EffectiveQualityLabel(heightCap, audioMode, CompressionMode.None);
+        }
+
+        // Computes the effective pixel resolution (e.g. 1920×1080) or channel/playlist video count.
+        public string EffectiveQualityLabel(int heightCap, bool audioMode, CompressionMode compression)
+        {
+            if (IsPlaylist) {
+                if (Scanning && PlaylistCount > 0) return Loc.F("preview.scanning_count", PlaylistCount);
+                if (TabEmpty && Loaded && PlaylistCount == 0) return Loc.T("preview.empty_tab");
+                return PlaylistCount > 0 ? Loc.VideoCountLabel(PlaylistCount) : "";
+            }
+
+            int effCap = heightCap;
+            if (!audioMode) {
+                if (compression == CompressionMode.AiVision480p) effCap = effCap > 0 ? Math.Min(effCap, 480) : 480;
+                else if (compression == CompressionMode.AiVision720p) effCap = effCap > 0 ? Math.Min(effCap, 720) : 720;
+            }
+
+            lock (Streams) {
+                if (Streams.Count == 0) {
+                    return audioMode ? Loc.T("preview.audio_tag") : "";
+                }
+            }
+            VideoStreamRes chosen = ChooseStream(effCap);
+            if (!audioMode && SizeEstimator.IsAiVision(compression) && chosen.Width > 0 && chosen.Height > 0) {
+                int targetShort = compression == CompressionMode.AiVision480p ? 480 : 720;
+                int curShort = Math.Min(chosen.Width, chosen.Height);
+                if (curShort > targetShort) {
+                    double scale = (double)targetShort / curShort;
+                    int sw = ((int)Math.Round(chosen.Width * scale) / 2) * 2;
+                    int sh = ((int)Math.Round(chosen.Height * scale) / 2) * 2;
+                    return sw.ToString(CultureInfo.InvariantCulture) + "×" + sh.ToString(CultureInfo.InvariantCulture);
+                }
+            }
+            return FormatStreamResolution(chosen);
+        }
+
+        public long EstimateBytes(int heightCap, ExportFormat format, bool noAudio, CompressionMode compression)
+        {
+            if (IsPlaylist) {
+                lock (ScannedEntries) {
+                    if (ScannedEntries.Count > 0) {
+                        long knownSum = 0;
+                        int knownCount = 0;
+                        for (int i = 0; i < ScannedEntries.Count; i++) {
+                            int d = ScannedEntries[i].DurationSeconds;
+                            if (d > 0) { knownSum += d; knownCount++; }
+                        }
+                        int fallbackDur = knownCount > 0 ? Math.Max(30, (int)(knownSum / knownCount)) : 240;
+                        long total = 0;
+                        for (int i = 0; i < ScannedEntries.Count; i++) {
+                            if (ScannedEntries[i].IsUnavailablePlaceholder) continue;
+                            int d = ScannedEntries[i].DurationSeconds > 0 ? ScannedEntries[i].DurationSeconds : fallbackDur;
+                            total += SizeEstimator.EstimateSingleVideoBytes(d, 0, 0, heightCap, format, noAudio, compression);
+                        }
+                        return total;
+                    }
+                }
+                if (TotalDurationSeconds > 0) {
+                    int count = Math.Max(1, PlaylistCount);
+                    int avg = Math.Max(15, (int)(TotalDurationSeconds / count));
+                    return count * SizeEstimator.EstimateSingleVideoBytes(avg, 0, 0, heightCap, format, noAudio, compression);
+                }
+                if (PlaylistCount > 0) {
+                    return (long)PlaylistCount * SizeEstimator.EstimateSingleVideoBytes(240, 0, 0, heightCap, format, noAudio, compression);
+                }
+                return 0;
+            }
+
+            if (DurationSeconds <= 0) return 0;
+            VideoStreamRes chosen = ChooseStream(heightCap);
+            return SizeEstimator.EstimateSingleVideoBytes(DurationSeconds, chosen.Width, chosen.Height, heightCap, format, noAudio, compression);
         }
 
         static string FormatStreamResolution(VideoStreamRes s)
@@ -100,38 +174,64 @@ namespace YTDownload
         }
     }
 
-    // Ultra-lightweight async preview fetcher: CDN thumbnail + oEmbed JSON + direct streamingData resolution/duration parse.
-    // Zero yt-dlp process overhead for YouTube links; optional single-worker fallback for non-YouTube sites.
+    // Async preview & progressive channel/playlist scanner with live total size estimation.
     internal sealed class LinkPreviewService
     {
-        const int MaxCacheEntries = 80;
+        const int MaxCacheEntries = 96;
         const int MaxAutoFetchPerBatch = 16;
 
         static readonly object CacheLock = new object();
         static readonly Dictionary<string, LinkPreviewItem> Cache = new Dictionary<string, LinkPreviewItem>(StringComparer.OrdinalIgnoreCase);
+        static readonly Dictionary<string, CachedCollectionInfo> CompletedCollections = new Dictionary<string, CachedCollectionInfo>(StringComparer.OrdinalIgnoreCase);
         static readonly LinkedList<string> Lru = new LinkedList<string>();
         static readonly SemaphoreSlim Gate = new SemaphoreSlim(3, 3);
         static readonly Regex LengthSecondsRegex = new Regex(@"""lengthSeconds""\s*:\s*""(\d+)""", RegexOptions.Compiled);
-        static readonly Regex PlaylistCountRegex = new Regex(@"""numVideosText""\s*:\s*\{\s*""runs""\s*:\s*\[\s*\{\s*""text""\s*:\s*""([\d,\.]+)""", RegexOptions.Compiled);
+        static readonly Regex OgTitleRegex = new Regex(@"<meta\s+property=""og:title""\s+content=""([^""]+)""", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+        static readonly Regex OgImageRegex = new Regex(@"<meta\s+property=""og:image""\s+content=""([^""]+)""", RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
         public static string ToolsFolder;
 
+        public static CachedCollectionInfo TryGetCompletedCollection(string scopedUrl)
+        {
+            if (String.IsNullOrEmpty(scopedUrl)) return null;
+            lock (CacheLock) {
+                CachedCollectionInfo info;
+                return CompletedCollections.TryGetValue(scopedUrl, out info) && info.Complete ? info : null;
+            }
+        }
+
+        static string BuildScopedUrl(string rawUrl, ChannelTabScope scope, out bool isChannel, out bool isPlaylist)
+        {
+            var uri = new Uri(rawUrl);
+            isChannel = Engine.IsYouTubeChannelUrl(uri);
+            isPlaylist = isChannel || Engine.IsPlaylistUrl(uri);
+            return isChannel ? Engine.ApplyChannelTabScope(uri, scope) : rawUrl;
+        }
+
         public static LinkPreviewItem GetOrCreatePlaceholder(string url)
         {
+            return GetOrCreatePlaceholder(url, ChannelTabScope.VideosOnly);
+        }
+
+        public static LinkPreviewItem GetOrCreatePlaceholder(string url, ChannelTabScope scope)
+        {
+            bool isChannel, isPlaylist;
+            string scopedKey = BuildScopedUrl(url, scope, out isChannel, out isPlaylist);
             lock (CacheLock) {
                 LinkPreviewItem cached;
-                if (Cache.TryGetValue(url, out cached)) return cached;
+                if (Cache.TryGetValue(scopedKey, out cached)) return cached;
                 var uri = new Uri(url);
-                bool playlist = Engine.IsPlaylistUrl(uri);
                 string vid = ExtractYouTubeVideoId(uri);
                 string fallbackTitle = vid.Length > 0 ? vid : CleanPathTitle(uri);
                 string host = uri.DnsSafeHost.ToLowerInvariant();
                 if (host.StartsWith("www.", StringComparison.Ordinal)) host = host.Substring(4);
                 var item = new LinkPreviewItem {
                     Url = url,
+                    ScopedUrl = scopedKey,
                     Title = fallbackTitle,
                     Subtitle = host,
-                    IsPlaylist = playlist,
+                    IsPlaylist = isPlaylist,
+                    IsChannel = isChannel,
                     Loaded = false
                 };
                 if (Cache.Count >= MaxCacheEntries && Lru.First != null) {
@@ -143,20 +243,19 @@ namespace YTDownload
                         if (evicted.Thumbnail != null) { try { evicted.Thumbnail.Dispose(); } catch { } }
                     }
                 }
-                Cache[url] = item;
-                Lru.AddLast(url);
+                Cache[scopedKey] = item;
+                Lru.AddLast(scopedKey);
                 return item;
             }
         }
 
-        public static void FetchBatchAsync(IList<string> urls, CancellationToken token, Action onUpdated)
+        public static void FetchBatchAsync(IList<LinkPreviewItem> previewItems, CancellationToken token, Action onUpdated)
         {
-            if (urls == null || urls.Count == 0) return;
-            int count = Math.Min(urls.Count, MaxAutoFetchPerBatch);
+            if (previewItems == null || previewItems.Count == 0) return;
+            int count = Math.Min(previewItems.Count, MaxAutoFetchPerBatch);
             for (int i = 0; i < count; i++) {
-                string targetUrl = urls[i];
-                var item = GetOrCreatePlaceholder(targetUrl);
-                if (item.Loaded) continue;
+                var item = previewItems[i];
+                if (item.Loaded || item.Scanning) continue;
                 Task.Run(async delegate {
                     if (token.IsCancellationRequested) return;
                     bool entered = false;
@@ -167,7 +266,10 @@ namespace YTDownload
                         PopulateItemNetwork(item, onUpdated, token);
                         if (!token.IsCancellationRequested && onUpdated != null) onUpdated();
                     } catch { }
-                    finally { if (entered) Gate.Release(); }
+                    finally {
+                        item.Scanning = false;
+                        if (entered) Gate.Release();
+                    }
                 });
             }
         }
@@ -177,18 +279,18 @@ namespace YTDownload
             Uri uri;
             if (!Uri.TryCreate(item.Url, UriKind.Absolute, out uri)) { item.Loaded = true; return; }
 
+            if (item.IsPlaylist) {
+                PopulateCollectionStreaming(item, uri, onPartialUpdate, token);
+                return;
+            }
+
             string thumbUrl = null;
             string oembedEndpoint = null;
             string ytVid = "";
-            string ytList = "";
 
             if (Engine.IsYouTubeHost(uri)) {
                 ytVid = ExtractYouTubeVideoId(uri);
-                ytList = Uri.UnescapeDataString(Regex.Match(uri.Query, @"(?:[?&])list=([^&]+)").Groups[1].Value);
-                if (item.IsPlaylist && ytList.Length > 0 && !ytList.StartsWith("RD", StringComparison.Ordinal)) {
-                    oembedEndpoint = "https://www.youtube.com/oembed?url=" +
-                        Uri.EscapeDataString("https://www.youtube.com/playlist?list=" + ytList) + "&format=json";
-                } else if (ytVid.Length > 0) {
+                if (ytVid.Length > 0) {
                     thumbUrl = "https://i.ytimg.com/vi/" + ytVid + "/mqdefault.jpg";
                     oembedEndpoint = "https://www.youtube.com/oembed?url=" +
                         Uri.EscapeDataString("https://www.youtube.com/watch?v=" + ytVid) + "&format=json";
@@ -243,17 +345,198 @@ namespace YTDownload
 
             if (token.IsCancellationRequested) return;
 
-            // Fetch exact duration & available stream resolutions for YouTube videos via lightweight HTTPS GET (zero process spawn), with yt-dlp fallback if needed.
-            if (ytVid.Length > 0 && !item.IsPlaylist) {
+            if (ytVid.Length > 0) {
                 PopulateYouTubeStreamsAndDuration(item, ytVid);
                 if ((item.Streams.Count == 0 || item.DurationSeconds == 0) && !String.IsNullOrEmpty(ToolsFolder))
                     PopulateFallbackViaYtDlp(item, token);
-            } else if (item.IsPlaylist && ytList.Length > 0 && !ytList.StartsWith("RD", StringComparison.Ordinal)) {
-                PopulateYouTubePlaylistCount(item, ytList);
-            } else if (!item.IsPlaylist && item.DurationSeconds == 0 && !String.IsNullOrEmpty(ToolsFolder)) {
+            } else if (item.DurationSeconds == 0 && !String.IsNullOrEmpty(ToolsFolder)) {
                 PopulateFallbackViaYtDlp(item, token);
             }
 
+            item.Loaded = true;
+        }
+
+        static void PopulateCollectionStreaming(LinkPreviewItem item, Uri originalUri, Action onPartialUpdate, CancellationToken token)
+        {
+            item.Scanning = true;
+            string scoped = !String.IsNullOrEmpty(item.ScopedUrl) ? item.ScopedUrl : item.Url;
+
+            // Stage 1 (~350ms): Fetch og:title & og:image from page header so channel/playlist name & avatar appear immediately!
+            string headerHtml = DownloadText(scoped, 3500, 220 * 1024);
+            if (!String.IsNullOrEmpty(headerHtml)) {
+                var tm = OgTitleRegex.Match(headerHtml);
+                if (tm.Success) {
+                    string ogTitle = WebUtility.HtmlDecode(tm.Groups[1].Value).Trim();
+                    if (ogTitle.EndsWith(" - YouTube", StringComparison.OrdinalIgnoreCase))
+                        ogTitle = ogTitle.Substring(0, ogTitle.Length - 10).Trim();
+                    if (ogTitle.Length > 0) item.Title = ogTitle;
+                }
+                var im = OgImageRegex.Match(headerHtml);
+                if (im.Success && !token.IsCancellationRequested) {
+                    string imgUrl = WebUtility.HtmlDecode(im.Groups[1].Value).Trim();
+                    Bitmap bmp = DownloadScaledThumbnail(imgUrl, 176, 100, 3500);
+                    if (bmp != null) {
+                        lock (CacheLock) {
+                            if (item.Thumbnail != null) { try { item.Thumbnail.Dispose(); } catch { } }
+                            item.Thumbnail = bmp;
+                        }
+                    }
+                }
+                if (onPartialUpdate != null) onPartialUpdate();
+            }
+
+            if (token.IsCancellationRequested) return;
+
+            // Stage 2: Progressive lazy-playlist stream via yt-dlp -j so video count & estimated GB tick live!
+            if (String.IsNullOrEmpty(ToolsFolder)) { item.Scanning = false; item.Loaded = true; return; }
+            string ytdlp = Path.Combine(ToolsFolder, "yt-dlp.exe");
+            if (!File.Exists(ytdlp)) { item.Scanning = false; item.Loaded = true; return; }
+
+            var args = new List<string> {
+                "--ignore-config", "--no-plugin-dirs", "--no-colors", "--encoding", "utf-8",
+                "--yes-playlist", "--flat-playlist", "--lazy-playlist", "-j", "--no-warnings"
+            };
+            string deno = Path.Combine(ToolsFolder, "deno.exe");
+            if (File.Exists(deno)) { args.Add("--js-runtimes"); args.Add("deno:" + deno); }
+            args.Add("--");
+            args.Add(scoped);
+
+            var serializer = new JavaScriptSerializer { MaxJsonLength = 8 * 1024 * 1024 };
+            string discoveredCollectionTitle = item.Title;
+            DateTime lastUiTick = DateTime.UtcNow;
+            bool completedCleanly = false;
+            bool sawEmptyTabError = false;
+
+            try {
+                var psi = new ProcessStartInfo(ytdlp, String.Join(" ", args.Select(Runner.Quote))) {
+                    UseShellExecute = false, CreateNoWindow = true,
+                    RedirectStandardOutput = true, RedirectStandardError = true,
+                    StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8,
+                    WorkingDirectory = ToolsFolder
+                };
+                psi.EnvironmentVariables["PYTHONIOENCODING"] = "utf-8";
+
+                using (var proc = new Process { StartInfo = psi })
+                using (var job = new ProcessJob()) {
+                    proc.Start();
+                    bool assigned = job.Assign(proc);
+                    using (token.Register(delegate {
+                        try {
+                            if (assigned) job.Kill();
+                            else if (!proc.HasExited) proc.Kill();
+                        } catch { }
+                    })) {
+                        Task errTask = Task.Run(delegate {
+                            string eLine;
+                            while ((eLine = proc.StandardError.ReadLine()) != null) {
+                                if (eLine.IndexOf("does not have a", StringComparison.OrdinalIgnoreCase) >= 0)
+                                    sawEmptyTabError = true;
+                            }
+                        });
+
+                        Uri parentUri;
+                        Uri.TryCreate(scoped, UriKind.Absolute, out parentUri);
+                        string firstThumbId = null;
+
+                        string line;
+                        while ((line = proc.StandardOutput.ReadLine()) != null) {
+                            if (token.IsCancellationRequested) break;
+                            line = line.Trim();
+                            if (!line.StartsWith("{", StringComparison.Ordinal)) continue;
+                            Dictionary<string, object> entry;
+                            try { entry = serializer.Deserialize<Dictionary<string, object>>(line); }
+                            catch { continue; }
+                            if (entry == null) continue;
+
+                            string liveStatus = DictText(entry, "live_status");
+                            object isLiveObj;
+                            bool isLive = entry.TryGetValue("is_live", out isLiveObj) && isLiveObj is bool && (bool)isLiveObj;
+                            if (isLive || liveStatus == "is_live" || liveStatus == "is_upcoming")
+                                continue;
+
+                            string pTitle = DictText(entry, "playlist_title");
+                            string chName = DictText(entry, "playlist_uploader");
+                            if (String.IsNullOrWhiteSpace(chName)) chName = DictText(entry, "channel");
+                            if (!String.IsNullOrWhiteSpace(pTitle)) discoveredCollectionTitle = pTitle.Trim();
+                            if (!String.IsNullOrWhiteSpace(chName)) item.Subtitle = chName.Trim();
+                            if (!String.IsNullOrWhiteSpace(discoveredCollectionTitle)) item.Title = discoveredCollectionTitle;
+
+                            string vidId = DictText(entry, "id");
+                            string eTitle = DictText(entry, "title");
+                            string rawUrl = DictText(entry, "url");
+                            if (String.IsNullOrWhiteSpace(rawUrl)) rawUrl = DictText(entry, "webpage_url");
+                            string resolvedUrl = rawUrl;
+                            Uri cand;
+                            if (!Uri.TryCreate(rawUrl, UriKind.Absolute, out cand)) {
+                                if (Regex.IsMatch(vidId, @"\A[A-Za-z0-9_-]{11}\z"))
+                                    resolvedUrl = "https://www.youtube.com/watch?v=" + vidId;
+                            }
+
+                            double durVal;
+                            int durSec = Double.TryParse(DictText(entry, "duration"), NumberStyles.Float, CultureInfo.InvariantCulture, out durVal) && durVal > 0
+                                ? (int)Math.Round(durVal)
+                                : (resolvedUrl.IndexOf("/shorts/", StringComparison.OrdinalIgnoreCase) >= 0 ? 35 : 0);
+
+                            bool unavail = (eTitle == "[Deleted video]" || eTitle == "[Private video]");
+                            var cachedEntry = new CachedPlaylistEntry {
+                                Id = vidId,
+                                Title = eTitle,
+                                Url = resolvedUrl,
+                                DurationSeconds = durSec,
+                                IsUnavailablePlaceholder = unavail
+                            };
+
+                            if (firstThumbId == null && Regex.IsMatch(vidId, @"\A[A-Za-z0-9_-]{11}\z"))
+                                firstThumbId = vidId;
+
+                            lock (item.ScannedEntries) {
+                                item.ScannedEntries.Add(cachedEntry);
+                                item.PlaylistCount = item.ScannedEntries.Count;
+                                item.TotalDurationSeconds += durSec;
+                            }
+
+                            if ((DateTime.UtcNow - lastUiTick).TotalMilliseconds >= 240) {
+                                lastUiTick = DateTime.UtcNow;
+                                if (onPartialUpdate != null) onPartialUpdate();
+                            }
+                        }
+
+                        try { errTask.Wait(1500); proc.WaitForExit(1500); } catch { }
+                        if (!token.IsCancellationRequested && (proc.ExitCode == 0 || item.PlaylistCount > 0))
+                            completedCleanly = true;
+
+                        if (item.Thumbnail == null && firstThumbId != null && !token.IsCancellationRequested) {
+                            Bitmap fallbackThumb = DownloadScaledThumbnail("https://i.ytimg.com/vi/" + firstThumbId + "/mqdefault.jpg", 176, 100, 3500);
+                            if (fallbackThumb != null) {
+                                lock (CacheLock) {
+                                    if (item.Thumbnail == null) item.Thumbnail = fallbackThumb;
+                                    else fallbackThumb.Dispose();
+                                }
+                            }
+                        }
+                    }
+                }
+            } catch { }
+
+            item.Scanning = false;
+            if (token.IsCancellationRequested) return;
+
+            if (sawEmptyTabError && item.PlaylistCount == 0)
+                item.TabEmpty = true;
+
+            if (completedCleanly && item.PlaylistCount > 0) {
+                var snapshot = new CachedCollectionInfo {
+                    ScopedUrl = scoped,
+                    Title = item.Title,
+                    Complete = true
+                };
+                lock (item.ScannedEntries) {
+                    snapshot.Entries.AddRange(item.ScannedEntries);
+                }
+                lock (CacheLock) {
+                    CompletedCollections[scoped] = snapshot;
+                }
+            }
             item.Loaded = true;
         }
 
@@ -353,19 +636,6 @@ namespace YTDownload
             return null;
         }
 
-        static void PopulateYouTubePlaylistCount(LinkPreviewItem item, string listId)
-        {
-            string html = DownloadText("https://www.youtube.com/playlist?list=" + Uri.EscapeDataString(listId) + "&hl=en", 4000, 512 * 1024);
-            if (String.IsNullOrEmpty(html)) return;
-            var m = PlaylistCountRegex.Match(html);
-            if (m.Success) {
-                string digits = Regex.Replace(m.Groups[1].Value, @"[^\d]", "");
-                int count;
-                if (Int32.TryParse(digits, NumberStyles.Integer, CultureInfo.InvariantCulture, out count) && count > 0)
-                    item.PlaylistCount = count;
-            }
-        }
-
         static void PopulateFallbackViaYtDlp(LinkPreviewItem item, CancellationToken token)
         {
             try {
@@ -405,7 +675,7 @@ namespace YTDownload
                 req.Timeout = timeoutMs;
                 req.ReadWriteTimeout = timeoutMs;
                 req.AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate;
-                req.UserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) YTDownload/2.3";
+                req.UserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) YTDownload/3.0";
                 using (var resp = (HttpWebResponse)req.GetResponse())
                 using (var stream = resp.GetResponseStream()) {
                     if (stream == null) return null;
@@ -429,7 +699,7 @@ namespace YTDownload
                 req.Method = "GET";
                 req.Timeout = timeoutMs;
                 req.ReadWriteTimeout = timeoutMs;
-                req.UserAgent = "Mozilla/5.0 YTDownload/2.3";
+                req.UserAgent = "Mozilla/5.0 YTDownload/3.0";
                 using (var resp = (HttpWebResponse)req.GetResponse())
                 using (var stream = resp.GetResponseStream()) {
                     if (stream == null) return null;
@@ -438,7 +708,7 @@ namespace YTDownload
                     int read, total = 0;
                     while ((read = stream.Read(buf, 0, buf.Length)) > 0) {
                         total += read;
-                        if (total > 512 * 1024) return null;
+                        if (total > 768 * 1024) return null;
                         ms.Write(buf, 0, read);
                     }
                     ms.Position = 0;
@@ -486,6 +756,9 @@ namespace YTDownload
         {
             string p = uri.AbsolutePath.Trim('/');
             if (p.Length == 0) return uri.DnsSafeHost;
+            string[] segs = p.Split('/');
+            if (segs.Length >= 1 && segs[0].StartsWith("@", StringComparison.Ordinal))
+                return Uri.UnescapeDataString(segs[0]);
             int slash = p.LastIndexOf('/');
             string tail = slash >= 0 ? p.Substring(slash + 1) : p;
             return tail.Length > 0 ? Uri.UnescapeDataString(tail) : p;
@@ -504,7 +777,7 @@ namespace YTDownload
         }
     }
 
-    // Single lightweight double-buffered horizontal strip rendering video/playlist preview cards with dynamic quality & duration.
+    // Horizontal strip rendering video, playlist & channel preview cards with dynamic pixel resolution, timing & estimated size.
     internal sealed class LinkPreviewStrip : Control
     {
         readonly int cardW = UiScale.S(282);
@@ -515,8 +788,8 @@ namespace YTDownload
 
         readonly List<LinkPreviewItem> items = new List<LinkPreviewItem>();
         readonly Font titleFont = UiScale.Font(8.7F, FontStyle.Bold);
-        readonly Font metaQualityFont = UiScale.Font(7.8F, FontStyle.Bold);
-        readonly Font subFont = UiScale.Font(7.8F);
+        readonly Font metaQualityFont = UiScale.Font(7.7F, FontStyle.Bold);
+        readonly Font subFont = UiScale.Font(7.7F);
         readonly Font tagFont = UiScale.Font(6.8F, FontStyle.Bold);
         readonly ToolTip tip = new ToolTip { InitialDelay = 250, AutoPopDelay = 10000 };
 
@@ -525,6 +798,9 @@ namespace YTDownload
         bool hoverRemove;
         int heightCap = 1080;
         bool audioMode;
+        ExportFormat activeFormat = ExportFormat.Mp4H264;
+        bool activeNoAudio = true;
+        CompressionMode activeCompression = CompressionMode.None;
         string lastTipText = "";
         public event Action<string> RemoveUrlRequested;
 
@@ -542,11 +818,16 @@ namespace YTDownload
             base.Dispose(disposing);
         }
 
-        public void SetQualityContext(int selectedHeightCap, bool isAudioMode)
+        public void SetExportContext(int selectedHeightCap, ExportFormat format, bool noAudio, CompressionMode compression)
         {
-            if (heightCap == selectedHeightCap && audioMode == isAudioMode) return;
+            bool isAud = Engine.IsAudio(format);
+            if (heightCap == selectedHeightCap && audioMode == isAud && activeFormat == format &&
+                activeNoAudio == noAudio && activeCompression == compression) return;
             heightCap = selectedHeightCap;
-            audioMode = isAudioMode;
+            audioMode = isAud;
+            activeFormat = format;
+            activeNoAudio = noAudio;
+            activeCompression = compression;
             Invalidate();
         }
 
@@ -623,9 +904,14 @@ namespace YTDownload
                     if (onRemove) newTip = Loc.T("preview.remove_tip");
                     else {
                         var it = items[found];
-                        string q = it.EffectiveQualityLabel(heightCap, audioMode);
-                        string d = LinkPreviewItem.FormatDuration(it.DurationSeconds);
-                        string meta = q.Length > 0 && d.Length > 0 ? (q + " · " + d) : (q + d);
+                        string q = it.EffectiveQualityLabel(heightCap, audioMode, activeCompression);
+                        string d = it.IsPlaylist ? "" : LinkPreviewItem.FormatDuration(it.DurationSeconds);
+                        string sz = SizeEstimator.FormatBytes(it.EstimateBytes(heightCap, activeFormat, activeNoAudio, activeCompression));
+                        var parts = new List<string>();
+                        if (q.Length > 0) parts.Add(q);
+                        if (d.Length > 0) parts.Add(d);
+                        if (sz.Length > 0) parts.Add(sz);
+                        string meta = String.Join(" · ", parts);
                         newTip = it.Title + (meta.Length > 0 ? "  [" + meta + "]" : "") + "\r\n" + it.Url;
                     }
                 }
@@ -710,22 +996,27 @@ namespace YTDownload
                 TextRenderer.DrawText(e.Graphics, idxText, tagFont, idxRect, Color.FromArgb(215, 226, 242),
                     TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
 
-                // Bottom-right duration timing (or PLAYLIST) pill on thumbnail
-                string durText = item.IsPlaylist
-                    ? Loc.T("preview.playlist_tag")
-                    : LinkPreviewItem.FormatDuration(item.DurationSeconds);
+                // Bottom-right duration timing (or CHANNEL / PLAYLIST) pill on thumbnail
+                string durText = item.IsChannel
+                    ? Loc.T("preview.channel_tag")
+                    : item.IsPlaylist
+                        ? Loc.T("preview.playlist_tag")
+                        : LinkPreviewItem.FormatDuration(item.DurationSeconds);
                 if (durText.Length > 0) {
                     Size badgeSz = TextRenderer.MeasureText(durText, tagFont, Size.Empty, TextFormatFlags.NoPadding | TextFormatFlags.SingleLine);
                     int bw = badgeSz.Width + UiScale.S(8), bh = UiScale.S(15);
                     var badgeRect = new Rectangle(thumbRect.Right - bw - UiScale.S(3), thumbRect.Bottom - bh - UiScale.S(3), bw, bh);
+                    Color badgeCol = item.IsChannel ? Color.FromArgb(225, 109, 40, 217)
+                        : item.IsPlaylist ? Color.FromArgb(220, 37, 99, 235)
+                        : Color.FromArgb(210, 9, 13, 20);
                     using (var bp = Theme.RoundedRect(badgeRect, UiScale.S(4)))
-                    using (var bf = new SolidBrush(item.IsPlaylist ? Color.FromArgb(220, 37, 99, 235) : Color.FromArgb(210, 9, 13, 20)))
+                    using (var bf = new SolidBrush(badgeCol))
                         e.Graphics.FillPath(bf, bp);
                     TextRenderer.DrawText(e.Graphics, durText, tagFont, badgeRect, Color.White,
                         TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
                 }
 
-                // Right side: Line 1 = Title, Line 2 = Small dynamic Quality + Timing + Channel
+                // Right side: Line 1 = Title, Line 2 = Resolution/Count + Timing + ~Est. Size + Channel
                 int textX = thumbRect.Right + UiScale.S(9);
                 int rightMargin = hovered && Enabled ? UiScale.S(23) : UiScale.S(7);
                 int textW = Math.Max(UiScale.S(20), card.Right - textX - rightMargin);
@@ -735,11 +1026,15 @@ namespace YTDownload
                 TextRenderer.DrawText(e.Graphics, displayTitle, titleFont, titleRect, Theme.TextPrimary,
                     TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
 
-                string qualLabel = item.EffectiveQualityLabel(heightCap, audioMode);
+                string qualLabel = item.EffectiveQualityLabel(heightCap, audioMode, activeCompression);
                 string timeLabel = item.IsPlaylist ? "" : LinkPreviewItem.FormatDuration(item.DurationSeconds);
-                string metaLead = qualLabel.Length > 0 && timeLabel.Length > 0
-                    ? (qualLabel + " · " + timeLabel)
-                    : (qualLabel.Length > 0 ? qualLabel : timeLabel);
+                string estLabel = SizeEstimator.FormatBytes(item.EstimateBytes(heightCap, activeFormat, activeNoAudio, activeCompression));
+
+                var leadParts = new List<string>(3);
+                if (qualLabel.Length > 0) leadParts.Add(qualLabel);
+                if (timeLabel.Length > 0) leadParts.Add(timeLabel);
+                if (estLabel.Length > 0) leadParts.Add(estLabel);
+                string metaLead = String.Join(" · ", leadParts);
 
                 int metaY = card.Y + UiScale.S(31);
                 int metaH = UiScale.S(19);
@@ -748,13 +1043,14 @@ namespace YTDownload
                     Size leadSz = TextRenderer.MeasureText(e.Graphics, metaLead, metaQualityFont, Size.Empty, TextFormatFlags.NoPadding | TextFormatFlags.SingleLine);
                     int leadW = Math.Min(textW, leadSz.Width + UiScale.S(4));
                     var leadRect = new Rectangle(curX, metaY, leadW, metaH);
-                    TextRenderer.DrawText(e.Graphics, metaLead, metaQualityFont, leadRect, Theme.Accent,
+                    TextRenderer.DrawText(e.Graphics, metaLead, metaQualityFont, leadRect,
+                        activeCompression != CompressionMode.None ? Theme.SuccessText : Theme.Accent,
                         TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding);
                     curX += leadSz.Width + UiScale.S(2);
                 }
 
                 string channelPart = (item.Subtitle ?? "").Trim();
-                if (channelPart.Length > 0 && curX < textX + textW - UiScale.S(16)) {
+                if (channelPart.Length > 0 && !item.IsChannel && curX < textX + textW - UiScale.S(18)) {
                     string sepChannel = (metaLead.Length > 0 ? " · " : "") + channelPart;
                     var chanRect = new Rectangle(curX, metaY, textX + textW - curX, metaH);
                     TextRenderer.DrawText(e.Graphics, sepChannel, subFont, chanRect, Theme.TextMuted,

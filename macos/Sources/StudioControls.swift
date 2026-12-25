@@ -624,7 +624,7 @@ final class StudioProgressBar: FlippedView {
 }
 
 final class PreviewStripView: FlippedView {
-    private let cardW: CGFloat = 282
+    private let cardW: CGFloat = 286
     private let cardH: CGFloat = 60
     private let cardGap: CGFloat = 10
     private let thumbW: CGFloat = 88
@@ -632,7 +632,9 @@ final class PreviewStripView: FlippedView {
 
     private var items: [LinkPreviewItem] = []
     private var heightCap: Int = 1080
-    private var audioMode: Bool = false
+    private var exportFormat: ExportFormat = .mp4H264
+    private var noAudio: Bool = true
+    private var compression: CompressionMode = .none
     private var scrollX: CGFloat = 0
     var onRemoveUrl: ((String) -> Void)?
 
@@ -642,9 +644,11 @@ final class PreviewStripView: FlippedView {
         needsDisplay = true
     }
 
-    func setQualityContext(heightCap: Int, audioMode: Bool) {
+    func setExportContext(heightCap: Int, format: ExportFormat, noAudio: Bool, compression: CompressionMode) {
         self.heightCap = heightCap
-        self.audioMode = audioMode
+        self.exportFormat = format
+        self.noAudio = noAudio
+        self.compression = compression
         needsDisplay = true
     }
 
@@ -666,11 +670,12 @@ final class PreviewStripView: FlippedView {
 
     override func draw(_ dirtyRect: NSRect) {
         let titleFont = NSFont.boldSystemFont(ofSize: 11.5)
-        let metaFont = NSFont.boldSystemFont(ofSize: 10.5)
-        let subFont = NSFont.systemFont(ofSize: 10.5)
+        let metaFont = NSFont.boldSystemFont(ofSize: 10.2)
+        let subFont = NSFont.systemFont(ofSize: 10.2)
         let tagFont = NSFont.boldSystemFont(ofSize: 9.2)
         let trunc = NSMutableParagraphStyle()
         trunc.lineBreakMode = .byTruncatingTail
+        let audioMode = exportFormat.isAudio
 
         for (i, item) in items.enumerated() {
             let x = CGFloat(i) * (cardW + cardGap) - scrollX
@@ -702,14 +707,17 @@ final class PreviewStripView: FlippedView {
             Theme.rgb(11, 15, 23, 0.75).setFill(); idxPath.fill()
             (idxStr as NSString).draw(at: NSPoint(x: idxRect.minX + 3.5, y: idxRect.minY + (14 - idxSz.height) / 2), withAttributes: idxAttrs)
 
-            let durStr = item.isPlaylist ? Loc.t("preview.playlist_tag") : LinkPreviewItem.formatDuration(item.durationSeconds)
+            let durStr = item.isChannel ? Loc.t("preview.channel_tag")
+                : (item.isPlaylist ? Loc.t("preview.playlist_tag") : LinkPreviewItem.formatDuration(item.durationSeconds))
             if !durStr.isEmpty {
                 let dAttrs: [NSAttributedString.Key: Any] = [.font: tagFont, .foregroundColor: NSColor.white]
                 let dSz = (durStr as NSString).size(withAttributes: dAttrs)
                 let bw = dSz.width + 8, bh: CGFloat = 15
                 let bRect = NSRect(x: thumbRect.maxX - bw - 3, y: thumbRect.maxY - bh - 3, width: bw, height: bh)
                 let bPath = NSBezierPath(roundedRect: bRect, xRadius: 4, yRadius: 4)
-                (item.isPlaylist ? Theme.rgb(37, 99, 235, 0.88) : Theme.rgb(9, 13, 20, 0.84)).setFill()
+                let pillFill = item.isChannel ? Theme.rgb(124, 58, 237, 0.90)
+                    : (item.isPlaylist ? Theme.rgb(37, 99, 235, 0.88) : Theme.rgb(9, 13, 20, 0.84))
+                pillFill.setFill()
                 bPath.fill()
                 (durStr as NSString).draw(at: NSPoint(x: bRect.minX + 4, y: bRect.minY + (bh - dSz.height) / 2), withAttributes: dAttrs)
             }
@@ -720,8 +728,10 @@ final class PreviewStripView: FlippedView {
             let tAttrs: [NSAttributedString.Key: Any] = [.font: titleFont, .foregroundColor: Theme.textPrimary, .paragraphStyle: trunc]
             (displayTitle as NSString).draw(in: NSRect(x: textX, y: card.minY + 10, width: textW, height: 18), withAttributes: tAttrs)
 
-            let qual = item.effectiveQualityLabel(heightCap: heightCap, audioMode: audioMode)
+            let qual = item.effectiveQualityLabel(heightCap: heightCap, audioMode: audioMode, compression: compression)
             let time = item.isPlaylist ? "" : LinkPreviewItem.formatDuration(item.durationSeconds)
+            let estBytes = item.estimateBytes(heightCap: heightCap, format: exportFormat, noAudio: noAudio, compression: compression)
+            let estLabel = SizeEstimator.formatBytes(estBytes)
             let lead = (!qual.isEmpty && !time.isEmpty) ? "\(qual) · \(time)" : (!qual.isEmpty ? qual : time)
 
             var curX = textX
@@ -734,8 +744,19 @@ final class PreviewStripView: FlippedView {
                 curX += lw
             }
 
+            if !estLabel.isEmpty && curX < textX + textW - 18 {
+                let szText = (lead.isEmpty ? "" : " · ") + estLabel
+                let szCol = compression != .none ? Theme.successText : Theme.rgb(125, 211, 252)
+                let szAttrs: [NSAttributedString.Key: Any] = [.font: metaFont, .foregroundColor: szCol, .paragraphStyle: trunc]
+                let szMeasure = (szText as NSString).size(withAttributes: szAttrs)
+                let sw = min(textX + textW - curX, ceil(szMeasure.width) + 2)
+                (szText as NSString).draw(in: NSRect(x: curX, y: metaY, width: sw, height: 16), withAttributes: szAttrs)
+                curX += sw
+            }
+
             if !item.subtitle.isEmpty && curX < textX + textW - 14 {
-                let sep = (lead.isEmpty ? "" : " · ") + item.subtitle
+                let hasLead = !lead.isEmpty || !estLabel.isEmpty
+                let sep = (hasLead ? " · " : "") + item.subtitle
                 let cAttrs: [NSAttributedString.Key: Any] = [.font: subFont, .foregroundColor: Theme.textMuted, .paragraphStyle: trunc]
                 (sep as NSString).draw(in: NSRect(x: curX, y: metaY, width: textX + textW - curX, height: 16), withAttributes: cAttrs)
             }

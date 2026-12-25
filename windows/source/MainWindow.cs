@@ -25,21 +25,21 @@ namespace YTDownload
             Application.SetCompatibleTextRenderingDefault(false);
             if (args.Length == 3 && args[0] == "--task") { RunTask(args[1], args[2]); return; }
             if (args.Length == 2 && args[0] == "--ui-test") { RunUiTest(args[1]); return; }
-            if (args.Length >= 2 && (args[0] == "--preview" || args[0] == "--preview-multi")) {
+            if (args.Length >= 2 && (args[0] == "--preview" || args[0] == "--preview-multi" || args[0] == "--preview-compress")) {
                 string folderOverride = args.Length >= 3 ? args[2] : null;
-                RenderPreview(args[1], args[0] == "--preview-multi", Loc.DefaultCode, 0, folderOverride);
+                RenderPreview(args[1], args[0] != "--preview", Loc.DefaultCode, 0, folderOverride, args[0] == "--preview-compress");
                 return;
             }
             if (args.Length >= 3 && args[0] == "--preview-lang") {
                 string folderOverride = args.Length >= 4 ? args[3] : null;
-                RenderPreview(args[2], true, args[1], 0, folderOverride);
+                RenderPreview(args[2], true, args[1], 0, folderOverride, true);
                 return;
             }
             if (args.Length >= 3 && args[0] == "--preview-dpi") {
                 int dpiPct;
                 Int32.TryParse(args[1], out dpiPct);
                 string folderOverride = args.Length >= 4 ? args[3] : null;
-                RenderPreview(args[2], true, Loc.DefaultCode, dpiPct, folderOverride);
+                RenderPreview(args[2], true, Loc.DefaultCode, dpiPct, folderOverride, true);
                 return;
             }
             Application.Run(new MainWindow());
@@ -51,24 +51,25 @@ namespace YTDownload
             try { ServicePointManager.SecurityProtocol |= (SecurityProtocolType)12288; } catch { }
         }
 
-        static void RenderPreview(string destination, bool multiSample, string langCode, int simulatedDpiPercent, string folderOverride)
+        static void RenderPreview(string destination, bool multiSample, string langCode, int simulatedDpiPercent, string folderOverride, bool enableCompressDemo)
         {
             using (var window = new MainWindow(false, simulatedDpiPercent)) {
                 window.SetLanguageByCode(langCode, false);
                 if (!String.IsNullOrWhiteSpace(folderOverride)) window.SetFolderDisplayText(folderOverride);
-                if (multiSample) window.LoadPreviewMultiSample();
+                if (multiSample) window.LoadPreviewMultiSample(enableCompressDemo);
                 window.StartPosition = FormStartPosition.Manual;
                 window.Location = new Point(-20000, -20000);
                 window.Show(); Application.DoEvents();
                 window.ActiveControl = null;
                 Application.DoEvents();
                 if (multiSample) {
-                    DateTime deadline = DateTime.UtcNow.AddMilliseconds(7500);
+                    DateTime deadline = DateTime.UtcNow.AddMilliseconds(8500);
                     while (DateTime.UtcNow < deadline) {
                         Application.DoEvents();
                         if (window.AllPreviewsLoaded()) break;
                         Thread.Sleep(45);
                     }
+                    window.UpdateEstimatedSizeSummary();
                     Application.DoEvents();
                 }
                 using (var bitmap = new Bitmap(window.Width, window.Height)) {
@@ -86,18 +87,22 @@ namespace YTDownload
             Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
             ThreadExceptionEventHandler handler = delegate(object sender, ThreadExceptionEventArgs e) { errors.Add(e.Exception.ToString()); };
             Application.ThreadException += handler;
-            using (var window = new MainWindow(false)) {
-                window.StartPosition = FormStartPosition.Manual;
-                window.Location = new Point(-20000, -20000);
-                window.Shown += delegate {
-                    window.BeginInvoke((Action)delegate {
-                        try { result = window.RunUiRegression(); }
-                        catch (Exception ex) { errors.Add(ex.ToString()); }
-                        finally { window.Close(); }
-                    });
-                };
-                Application.Run(window);
-                Application.DoEvents();
+            try {
+                using (var window = new MainWindow(false)) {
+                    window.StartPosition = FormStartPosition.Manual;
+                    window.Location = new Point(-20000, -20000);
+                    window.Shown += delegate {
+                        window.BeginInvoke((Action)delegate {
+                            try { result = window.RunUiRegression(); }
+                            catch (Exception ex) { errors.Add(ex.ToString()); }
+                            finally { window.Close(); }
+                        });
+                    };
+                    Application.Run(window);
+                    Application.DoEvents();
+                }
+            } catch (Exception ex) {
+                errors.Add(ex.ToString());
             }
             Application.ThreadException -= handler;
             File.WriteAllText(Path.GetFullPath(reportPath), new JavaScriptSerializer().Serialize(new {
@@ -120,6 +125,8 @@ namespace YTDownload
                     bool noAudio;
                     var fmt = ParseFormat(task.Format, task.NoAudio, out noAudio);
                     bool forResolve = task.ForResolve ?? true;
+                    CompressionMode cmpMode = ParseCompression(task.Compression);
+                    ChannelTabScope chScope = ParseChannelScope(task.ChannelScope);
                     if (task.Action == "download") {
                         var result = engine.Download(new DownloadRequest {
                             Url = task.Url,
@@ -129,6 +136,8 @@ namespace YTDownload
                             Format = fmt,
                             NoAudio = noAudio,
                             ForResolve = forResolve,
+                            Compression = cmpMode,
+                            ChannelScope = chScope,
                             CustomName = task.CustomName ?? "",
                             ReplaceTitle = task.ReplaceTitle ?? false
                         }, token.Token);
@@ -141,7 +150,7 @@ namespace YTDownload
                         }));
                     } else if (task.Action == "convert") {
                         var media = engine.Probe(task.Source, token.Token);
-                        engine.Convert(task.Source, task.Destination, fmt, noAudio, forResolve, media, token.Token);
+                        engine.Convert(task.Source, task.Destination, fmt, noAudio, forResolve, cmpMode, media, token.Token);
                         engine.Verify(task.Destination, fmt, noAudio, media, token.Token);
                         File.WriteAllText(report, json.Serialize(new { Success = true, File = task.Destination }));
                     } else if (task.Action == "extract") {
@@ -186,6 +195,34 @@ namespace YTDownload
             }
         }
 
+        static CompressionMode ParseCompression(string value)
+        {
+            switch ((value ?? "none").Trim().ToLowerInvariant()) {
+                case "": case "none": case "off": return CompressionMode.None;
+                case "light": return CompressionMode.Light;
+                case "balanced": return CompressionMode.Balanced;
+                case "strong": return CompressionMode.Strong;
+                case "max": case "maximum": return CompressionMode.Maximum;
+                case "mb50": case "50mb": return CompressionMode.Target50Mb;
+                case "mb25": case "25mb": return CompressionMode.Target25Mb;
+                case "mb10": case "10mb": return CompressionMode.Target10Mb;
+                case "ai720": case "ai720p": return CompressionMode.AiVision720p;
+                case "ai480": case "ai480p": case "ai": return CompressionMode.AiVision480p;
+                default: throw new ArgumentException("Unknown compression mode: " + value);
+            }
+        }
+
+        static ChannelTabScope ParseChannelScope(string value)
+        {
+            switch ((value ?? "videos").Trim().ToLowerInvariant()) {
+                case "": case "videos": return ChannelTabScope.VideosOnly;
+                case "shorts": return ChannelTabScope.ShortsOnly;
+                case "streams": case "live": return ChannelTabScope.StreamsOnly;
+                case "all": return ChannelTabScope.All;
+                default: return ChannelTabScope.VideosOnly;
+            }
+        }
+
         public sealed class TaskRequest
         {
             public string Action { get; set; }
@@ -197,6 +234,8 @@ namespace YTDownload
             public string Format { get; set; }
             public bool? NoAudio { get; set; }
             public bool? ForResolve { get; set; }
+            public string Compression { get; set; }
+            public string ChannelScope { get; set; }
             public string CustomName { get; set; }
             public bool? ReplaceTitle { get; set; }
             public string Language { get; set; }
@@ -207,13 +246,25 @@ namespace YTDownload
 
     internal sealed partial class MainWindow : Form
     {
-        const int PresetSettingsVersion = 7;
+        const int PresetSettingsVersion = 8;
 
         static readonly ExportFormat[] AudioFormatOrder = {
             ExportFormat.Mp3,
             ExportFormat.M4a,
             ExportFormat.Flac,
             ExportFormat.Wav
+        };
+
+        static readonly CompressionMode[] CompressionPresetOrder = {
+            CompressionMode.Light,
+            CompressionMode.Balanced,
+            CompressionMode.Strong,
+            CompressionMode.Maximum,
+            CompressionMode.Target50Mb,
+            CompressionMode.Target25Mb,
+            CompressionMode.Target10Mb,
+            CompressionMode.AiVision720p,
+            CompressionMode.AiVision480p
         };
 
         readonly int linkRowHeight;
@@ -227,11 +278,11 @@ namespace YTDownload
         readonly List<LinkRow> linkRows = new List<LinkRow>();
         readonly System.Windows.Forms.Timer previewDebounceTimer;
 
-        readonly Label subtitleLabel, linksTitle, qualityTitle, formatTitle, namingTitle, namingPreviewLabel, folderTitle, logTitle;
+        readonly Label subtitleLabel, linksTitle, channelScopeLabel, qualityTitle, formatTitle, compressTitle, compressMetaLabel, namingTitle, namingPreviewLabel, folderTitle, logTitle;
         readonly Label hint, status, percentLabel, footerLeft, footerRight;
         readonly PillBadge versionPill, linksBadge;
-        readonly ModernSelect languageBox, quality, format;
-        readonly ModernCheckBox noAudioBox, resolveBox, replaceTitleBox;
+        readonly ModernSelect languageBox, channelScopeBox, quality, format, compressPreset;
+        readonly ModernCheckBox noAudioBox, resolveBox, compressBox, replaceTitleBox;
         readonly RoundedInputFrame customNameFrame, folderFrame;
         readonly SmartUrlBox customNameInput;
         readonly TextBox folder;
@@ -250,6 +301,8 @@ namespace YTDownload
         CancellationTokenSource previewCts;
         List<LinkPreviewItem> activePreviews = new List<LinkPreviewItem>();
         EngineUpdateInfo engineUpdate = new EngineUpdateInfo { State = EngineUpdateState.Unknown };
+        GpuEncoderKind detectedGpu = GpuEncoderKind.None;
+        bool gpuDetected;
         bool checkingEngineUpdate;
         string lastFile;
         bool closeWhenDone;
@@ -258,6 +311,10 @@ namespace YTDownload
         ExportFormat savedAudioOnlyFormat = ExportFormat.Mp3;
         bool savedNoAudio = true;
         bool savedForResolve = true;
+        bool savedCompressEnabled = false;
+        CompressionMode savedCompressPreset = CompressionMode.Balanced;
+        ChannelTabScope savedChannelScope = ChannelTabScope.VideosOnly;
+        string baseLinksBadgeText = "";
         DateTime lastProgress;
 
         internal SmartUrlBox url { get { return linkRows[0].Input; } }
@@ -288,9 +345,9 @@ namespace YTDownload
                 ? Screen.PrimaryScreen.WorkingArea
                 : new Rectangle(0, 0, S(1920), S(1160));
             int desiredW = Math.Min(S(956), Math.Max(S(840), workArea.Width - S(48)));
-            int desiredH = Math.Min(S(896), Math.Max(S(700), workArea.Height - S(52)));
+            int desiredH = Math.Min(S(942), Math.Max(S(740), workArea.Height - S(44)));
             int minW = Math.Min(S(880), workArea.Width - S(60));
-            int minH = Math.Min(S(760), workArea.Height - S(68));
+            int minH = Math.Min(S(800), workArea.Height - S(60));
             ClientSize = new Size(desiredW, desiredH);
             MinimumSize = new Size(minW, minH);
             StartPosition = FormStartPosition.CenterScreen;
@@ -315,7 +372,7 @@ namespace YTDownload
                 ColumnCount = 1, RowCount = 10, BackColor = Theme.Bg
             };
             layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-            int[] rowHeights = { S(62), S(8), S(148), S(8), S(258), S(8), S(110), S(8), 0, S(24) };
+            int[] rowHeights = { S(62), S(8), S(148), S(8), S(312), S(8), S(110), S(8), 0, S(24) };
             for (int i = 0; i < rowHeights.Length; i++)
                 layout.RowStyles.Add(new RowStyle(i == 8 ? SizeType.Percent : SizeType.Absolute, i == 8 ? 100 : rowHeights[i]));
             Controls.Add(layout);
@@ -337,7 +394,7 @@ namespace YTDownload
             versionPill = new PillBadge {
                 Location = new Point(S(222), S(11)), Font = UiScale.Font(8F, FontStyle.Bold), Height = S(21)
             };
-            versionPill.SetStyle("v2.4", Theme.SoftAccentBg, Theme.SoftAccentBorder, Theme.Accent);
+            versionPill.SetStyle("v3.0", Theme.SoftAccentBg, Theme.SoftAccentBorder, Theme.Accent);
             subtitleLabel = new Label {
                 Font = UiScale.Font(9.5F), ForeColor = Theme.TextSecondary, UseMnemonic = false,
                 Location = new Point(S(60), S(37)), AutoSize = true, BackColor = Theme.Bg
@@ -397,8 +454,10 @@ namespace YTDownload
             linksCardLayout.Controls.Add(previewStrip, 0, 2);
 
             var linksBar = new TableLayoutPanel {
-                Dock = DockStyle.Fill, ColumnCount = 3, Margin = new Padding(0, S(2), 0, 0), BackColor = Theme.Card
+                Dock = DockStyle.Fill, ColumnCount = 5, Margin = new Padding(0, S(2), 0, 0), BackColor = Theme.Card
             };
+            linksBar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            linksBar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             linksBar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             linksBar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             linksBar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
@@ -409,6 +468,22 @@ namespace YTDownload
             splitLinks = MakeBtn(ButtonVariant.Secondary, S(120), S(30), false);
             splitLinks.Click += delegate { SplitLinksAcrossRows(); };
 
+            channelScopeLabel = new Label {
+                AutoSize = true, Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft,
+                Font = UiScale.Font(8.5F, FontStyle.Bold), ForeColor = Theme.TextSecondary,
+                UseMnemonic = false, BackColor = Theme.Card, Margin = new Padding(S(6), 0, S(6), 0)
+            };
+            channelScopeBox = new ModernSelect {
+                Width = S(162), Height = S(30), Font = UiScale.Font(9F),
+                Margin = new Padding(0, 0, S(8), 0), AccessibleName = "YouTube channel filter"
+            };
+            channelScopeBox.SelectedIndexChanged += delegate {
+                if (updatingLanguage || channelScopeBox.SelectedIndex < 0) return;
+                savedChannelScope = (ChannelTabScope)Math.Min(3, Math.Max(0, channelScopeBox.SelectedIndex));
+                RefreshLinksSummary();
+                if (persistSettings) SaveSettings();
+            };
+
             clearLinks = MakeBtn(ButtonVariant.Ghost, S(88), S(30), false);
             clearLinks.Anchor = AnchorStyles.Top | AnchorStyles.Right;
             clearLinks.Margin = Padding.Empty;
@@ -416,28 +491,33 @@ namespace YTDownload
 
             linksBar.Controls.Add(addLink, 0, 0);
             linksBar.Controls.Add(splitLinks, 1, 0);
-            linksBar.Controls.Add(clearLinks, 2, 0);
+            linksBar.Controls.Add(channelScopeLabel, 2, 0);
+            linksBar.Controls.Add(channelScopeBox, 3, 0);
+            linksBar.Controls.Add(clearLinks, 4, 0);
             linksCardLayout.Controls.Add(linksBar, 0, 3);
             linksCard.Controls.Add(linksCardLayout);
             layout.Controls.Add(linksCard, 0, 2);
 
             AddLinkRow("", false);
 
-            // ── Row 4: Export Settings, Custom File Naming & Save Location Card ────────
-            var settingsCard = new RoundedCard { Dock = DockStyle.Fill, Margin = Padding.Empty, Padding = new Padding(S(18), S(12), S(18), S(12)) };
+            // ── Row 4: Export Settings, Smart Compression, File Naming & Save Location Card ──
+            var settingsCard = new RoundedCard { Dock = DockStyle.Fill, Margin = Padding.Empty, Padding = new Padding(S(18), S(11), S(18), S(11)) };
             var settingsGrid = new TableLayoutPanel {
-                Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 9, Margin = Padding.Empty, BackColor = Theme.Card
+                Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 12, Margin = Padding.Empty, BackColor = Theme.Card
             };
             settingsGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
             settingsGrid.RowStyles.Add(new RowStyle(SizeType.Absolute, S(18))); // 0: Quality / Format labels
             settingsGrid.RowStyles.Add(new RowStyle(SizeType.Absolute, S(39))); // 1: Quality | Format | No audio | Resolve
-            settingsGrid.RowStyles.Add(new RowStyle(SizeType.Absolute, S(28))); // 2: Format hint
-            settingsGrid.RowStyles.Add(new RowStyle(SizeType.Absolute, S(10))); // 3: Divider 1
-            settingsGrid.RowStyles.Add(new RowStyle(SizeType.Absolute, S(18))); // 4: File Naming header + preview example
-            settingsGrid.RowStyles.Add(new RowStyle(SizeType.Absolute, S(37))); // 5: Custom name input + Replace title
-            settingsGrid.RowStyles.Add(new RowStyle(SizeType.Absolute, S(10))); // 6: Divider 2
-            settingsGrid.RowStyles.Add(new RowStyle(SizeType.Absolute, S(18))); // 7: Save Location header
-            settingsGrid.RowStyles.Add(new RowStyle(SizeType.Absolute, S(43))); // 8: Folder input + Browse + Default
+            settingsGrid.RowStyles.Add(new RowStyle(SizeType.Absolute, S(24))); // 2: Format hint
+            settingsGrid.RowStyles.Add(new RowStyle(SizeType.Absolute, S(9)));  // 3: Divider 1
+            settingsGrid.RowStyles.Add(new RowStyle(SizeType.Absolute, S(18))); // 4: Smart Compression header + GPU / Est. size
+            settingsGrid.RowStyles.Add(new RowStyle(SizeType.Absolute, S(37))); // 5: Compress checkbox + Compression preset select
+            settingsGrid.RowStyles.Add(new RowStyle(SizeType.Absolute, S(9)));  // 6: Divider 2
+            settingsGrid.RowStyles.Add(new RowStyle(SizeType.Absolute, S(18))); // 7: File Naming header + preview example
+            settingsGrid.RowStyles.Add(new RowStyle(SizeType.Absolute, S(36))); // 8: Custom name input + Replace title
+            settingsGrid.RowStyles.Add(new RowStyle(SizeType.Absolute, S(9)));  // 9: Divider 3
+            settingsGrid.RowStyles.Add(new RowStyle(SizeType.Absolute, S(18))); // 10: Save Location header
+            settingsGrid.RowStyles.Add(new RowStyle(SizeType.Absolute, S(43))); // 11: Folder input + Browse + Default
 
             // Sub-row 0 & 1: Quality (42%) | Export Format (58%) | No audio (AutoSize) | Resolve (AutoSize)
             var choiceLabels = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 3, Margin = Padding.Empty, BackColor = Theme.Card };
@@ -485,6 +565,7 @@ namespace YTDownload
                 if (updatingLanguage || updatingToggles) return;
                 if (!Engine.IsAudio(SelectedFormat)) savedNoAudio = noAudioBox.Checked;
                 UpdateHint();
+                UpdatePreviewQualityContext();
                 if (persistSettings) SaveSettings();
             };
             resolveBox.CheckedChanged += delegate {
@@ -515,7 +596,49 @@ namespace YTDownload
 
             settingsGrid.Controls.Add(MakeDivider(), 0, 3);
 
-            // Sub-row 4 & 5: File Naming + live example + Replace title checkbox
+            // Sub-row 4 & 5: Smart Compression toggle + strength/AI preset + GPU / Est. size indicator
+            var compressHeader = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, Margin = Padding.Empty, BackColor = Theme.Card };
+            compressHeader.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            compressHeader.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            compressTitle = SectionTitle();
+            compressTitle.AutoSize = true;
+            compressMetaLabel = new Label {
+                Dock = DockStyle.Fill, Margin = new Padding(S(12), 0, 0, 0), BackColor = Theme.Card, UseMnemonic = false,
+                Font = UiScale.Font(8.3F, FontStyle.Bold), ForeColor = Theme.TextSecondary, TextAlign = ContentAlignment.MiddleRight, AutoEllipsis = true
+            };
+            compressHeader.Controls.Add(compressTitle, 0, 0);
+            compressHeader.Controls.Add(compressMetaLabel, 1, 0);
+            settingsGrid.Controls.Add(compressHeader, 0, 4);
+
+            compressBox = new ModernCheckBox {
+                Checked = false, Height = S(34), Margin = new Padding(0, S(2), S(10), 0), AccessibleName = "Enable video compression"
+            };
+            compressPreset = new ModernSelect {
+                Dock = DockStyle.Fill, Height = S(34), Margin = new Padding(0, S(2), 0, 0), AccessibleName = "Compression strength or AI preset"
+            };
+            compressBox.CheckedChanged += delegate {
+                if (updatingLanguage || updatingToggles) return;
+                savedCompressEnabled = compressBox.Checked;
+                SyncFormatTogglesState();
+                UpdatePreviewQualityContext();
+                if (persistSettings) SaveSettings();
+            };
+            compressPreset.SelectedIndexChanged += delegate {
+                if (updatingLanguage || compressPreset.SelectedIndex < 0) return;
+                savedCompressPreset = CompressionPresetOrder[Math.Min(CompressionPresetOrder.Length - 1, compressPreset.SelectedIndex)];
+                UpdatePreviewQualityContext();
+                if (persistSettings) SaveSettings();
+            };
+            var compressRow = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, Margin = Padding.Empty, BackColor = Theme.Card };
+            compressRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            compressRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            compressRow.Controls.Add(compressBox, 0, 0);
+            compressRow.Controls.Add(compressPreset, 1, 0);
+            settingsGrid.Controls.Add(compressRow, 0, 5);
+
+            settingsGrid.Controls.Add(MakeDivider(), 0, 6);
+
+            // Sub-row 7 & 8: File Naming + live example + Replace title checkbox
             var namingHeader = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, Margin = Padding.Empty, BackColor = Theme.Card };
             namingHeader.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             namingHeader.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
@@ -527,7 +650,7 @@ namespace YTDownload
             };
             namingHeader.Controls.Add(namingTitle, 0, 0);
             namingHeader.Controls.Add(namingPreviewLabel, 1, 0);
-            settingsGrid.Controls.Add(namingHeader, 0, 4);
+            settingsGrid.Controls.Add(namingHeader, 0, 7);
 
             customNameFrame = new RoundedInputFrame(customNameInput) { Dock = DockStyle.Fill, Height = S(34), Margin = new Padding(0, S(2), S(10), 0) };
             replaceTitleBox = new ModernCheckBox {
@@ -546,13 +669,13 @@ namespace YTDownload
             namingRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             namingRow.Controls.Add(customNameFrame, 0, 0);
             namingRow.Controls.Add(replaceTitleBox, 1, 0);
-            settingsGrid.Controls.Add(namingRow, 0, 5);
+            settingsGrid.Controls.Add(namingRow, 0, 8);
 
-            settingsGrid.Controls.Add(MakeDivider(), 0, 6);
+            settingsGrid.Controls.Add(MakeDivider(), 0, 9);
 
-            // Sub-row 7 & 8: Save Location (taller & high-contrast action buttons)
+            // Sub-row 10 & 11: Save Location (taller & high-contrast action buttons)
             folderTitle = SectionTitle();
-            settingsGrid.Controls.Add(folderTitle, 0, 7);
+            settingsGrid.Controls.Add(folderTitle, 0, 10);
 
             folder.Text = home;
             folder.AccessibleName = "Save folder";
@@ -583,7 +706,7 @@ namespace YTDownload
             folderRow.Controls.Add(folderFrame, 0, 0);
             folderRow.Controls.Add(browse, 1, 0);
             folderRow.Controls.Add(reset, 2, 0);
-            settingsGrid.Controls.Add(folderRow, 0, 8);
+            settingsGrid.Controls.Add(folderRow, 0, 11);
 
             settingsCard.Controls.Add(settingsGrid);
             layout.Controls.Add(settingsCard, 0, 4);
@@ -716,7 +839,10 @@ namespace YTDownload
             ApplyLocalizedText();
             UpdatePreviewQualityContext();
             RefreshLinksSummary();
-            Shown += delegate { BeginBackgroundEngineCheck(); };
+            Shown += delegate {
+                BeginBackgroundEngineCheck();
+                BeginBackgroundGpuProbe();
+            };
 
             DragEnter += delegate(object sender, DragEventArgs e) {
                 if (cancellation == null && e.Data != null &&
@@ -758,12 +884,74 @@ namespace YTDownload
             DwmHelper.ApplyDarkTitleBar(Handle);
         }
 
+        CompressionMode ActiveCompressionMode
+        {
+            get {
+                bool isAud = (quality.SelectedIndex == 4) || (format.SelectedItem != null && Engine.IsAudio(SelectedFormat));
+                return (!isAud && savedCompressEnabled) ? savedCompressPreset : CompressionMode.None;
+            }
+        }
+
         void UpdatePreviewQualityContext()
         {
+            if (quality == null || format == null || previewStrip == null) return;
             int qIdx = quality.SelectedIndex >= 0 ? quality.SelectedIndex : 1;
             int cap = new[] { 0, 1080, 720, 480, 0 }[Math.Min(4, qIdx)];
-            bool isAud = qIdx == 4 || (format.SelectedItem != null && Engine.IsAudio(SelectedFormat));
-            previewStrip.SetQualityContext(cap, isAud);
+            ExportFormat fmt = format.SelectedItem != null ? SelectedFormat : ExportFormat.Mp4H264;
+            bool effNoAudio = !Engine.IsAudio(fmt) && savedNoAudio;
+            previewStrip.SetExportContext(cap, fmt, effNoAudio, ActiveCompressionMode);
+            UpdateEstimatedSizeSummary();
+        }
+
+        internal void UpdateEstimatedSizeSummary()
+        {
+            if (quality == null || format == null || compressMetaLabel == null) return;
+            int qIdx = quality.SelectedIndex >= 0 ? quality.SelectedIndex : 1;
+            int cap = new[] { 0, 1080, 720, 480, 0 }[Math.Min(4, qIdx)];
+            ExportFormat fmt = format.SelectedItem != null ? SelectedFormat : ExportFormat.Mp4H264;
+            bool effNoAudio = !Engine.IsAudio(fmt) && savedNoAudio;
+            CompressionMode cmp = ActiveCompressionMode;
+
+            long totalBytes = 0;
+            int totalChannelVideos = 0;
+            for (int i = 0; i < activePreviews.Count; i++) {
+                totalBytes += activePreviews[i].EstimateBytes(cap, fmt, effNoAudio, cmp);
+                if (activePreviews[i].IsPlaylist && activePreviews[i].PlaylistCount > 0)
+                    totalChannelVideos += activePreviews[i].PlaylistCount;
+            }
+
+            string gpuText = gpuDetected ? Engine.GpuDisplayLabel(detectedGpu) : "GPU / FFmpeg";
+            string estFormatted = SizeEstimator.FormatBytes(totalBytes);
+            if (estFormatted.Length > 0) {
+                compressMetaLabel.Text = Loc.F("cmp.meta_est", gpuText, estFormatted);
+                compressMetaLabel.ForeColor = cmp != CompressionMode.None ? Theme.SuccessText : Theme.Accent;
+            } else {
+                compressMetaLabel.Text = Loc.F("cmp.meta_gpu", gpuText);
+                compressMetaLabel.ForeColor = Theme.TextSecondary;
+            }
+
+            if (activePreviews.Count > 0 && baseLinksBadgeText.Length > 0) {
+                string badge = baseLinksBadgeText;
+                if (activePreviews.Count == 1 && activePreviews[0].IsChannel && totalChannelVideos > 0) {
+                    badge += " · " + Loc.VideoCountLabel(totalChannelVideos);
+                }
+                if (estFormatted.Length > 0) {
+                    badge += Loc.F("est.badge_suffix", estFormatted);
+                }
+                linksBadge.SetStyle(badge, Theme.SuccessBg, Theme.SuccessBorder, Theme.SuccessText);
+            }
+        }
+
+        void BeginBackgroundGpuProbe()
+        {
+            Task.Run(delegate {
+                GpuEncoderKind kind = Engine.ProbeBestGpuEncoder(Path.Combine(home, "tools"));
+                Ui(delegate {
+                    detectedGpu = kind;
+                    gpuDetected = true;
+                    UpdateEstimatedSizeSummary();
+                });
+            });
         }
 
         internal void SetFolderDisplayText(string path)
@@ -906,6 +1094,34 @@ namespace YTDownload
 
                 showingAudio = quality.SelectedIndex == 4;
                 RebuildFormatDropdownPreservingSelection();
+
+                channelScopeBox.BeginUpdate();
+                channelScopeBox.Items.Clear();
+                channelScopeBox.Items.AddRange(new object[] {
+                    Loc.T("channel.videos"),
+                    Loc.T("channel.shorts"),
+                    Loc.T("channel.streams"),
+                    Loc.T("channel.all")
+                });
+                channelScopeBox.SelectedIndex = Math.Min(3, Math.Max(0, (int)savedChannelScope));
+                channelScopeBox.EndUpdate();
+
+                compressPreset.BeginUpdate();
+                compressPreset.Items.Clear();
+                compressPreset.Items.AddRange(new object[] {
+                    Loc.T("cmp.light"),
+                    Loc.T("cmp.balanced"),
+                    Loc.T("cmp.strong"),
+                    Loc.T("cmp.max"),
+                    Loc.T("cmp.mb50"),
+                    Loc.T("cmp.mb25"),
+                    Loc.T("cmp.mb10"),
+                    Loc.T("cmp.ai720"),
+                    Loc.T("cmp.ai480")
+                });
+                int cmpIdx = Array.IndexOf(CompressionPresetOrder, savedCompressPreset);
+                compressPreset.SelectedIndex = cmpIdx >= 0 ? cmpIdx : 1;
+                compressPreset.EndUpdate();
             } finally {
                 updatingLanguage = false;
             }
@@ -938,13 +1154,16 @@ namespace YTDownload
 
         void SyncFormatTogglesState()
         {
-            bool isAudioFmt = format.SelectedItem != null && Engine.IsAudio(SelectedFormat);
+            bool isAudioFmt = (quality.SelectedIndex == 4) || (format.SelectedItem != null && Engine.IsAudio(SelectedFormat));
             updatingToggles = true;
             try {
                 noAudioBox.Enabled = cancellation == null && !isAudioFmt;
                 noAudioBox.Checked = !isAudioFmt && savedNoAudio;
                 resolveBox.Enabled = cancellation == null;
                 resolveBox.Checked = savedForResolve;
+                compressBox.Enabled = cancellation == null && !isAudioFmt;
+                compressBox.Checked = !isAudioFmt && savedCompressEnabled;
+                compressPreset.Enabled = cancellation == null && !isAudioFmt && savedCompressEnabled;
             } finally {
                 updatingToggles = false;
             }
@@ -974,8 +1193,11 @@ namespace YTDownload
             Text = Loc.T("window.title");
             subtitleLabel.Text = Loc.T("header.subtitle");
             linksTitle.Text = Loc.T("section.links");
+            channelScopeLabel.Text = Loc.T("channel.label");
+            tips.SetToolTip(channelScopeBox, Loc.T("tip.channel_scope"));
             qualityTitle.Text = Loc.T("section.quality");
             formatTitle.Text = Loc.T("section.format");
+            compressTitle.Text = Loc.T("section.compress");
             namingTitle.Text = Loc.T("section.naming");
             folderTitle.Text = Loc.T("section.folder");
             logTitle.Text = Loc.T("section.log");
@@ -987,6 +1209,10 @@ namespace YTDownload
             resolveBox.Text = Loc.T("chk.resolve");
             resolveBox.ResizeToFit();
             tips.SetToolTip(resolveBox, Loc.T("tip.resolve"));
+
+            compressBox.Text = Loc.T("chk.compress");
+            compressBox.ResizeToFit();
+            tips.SetToolTip(compressBox, Loc.T("tip.compress"));
 
             customNameInput.Placeholder = replaceTitleBox.Checked ? Loc.T("naming.placeholder_replace") : Loc.T("naming.placeholder");
             replaceTitleBox.Text = Loc.T("chk.replace_title");
@@ -1032,6 +1258,7 @@ namespace YTDownload
             footerRight.Text = Loc.T("footer.right");
             UpdateHint();
             UpdateNamingPreview();
+            UpdatePreviewQualityContext();
         }
 
         static int MeasureButtonWidth(Button button, int minWidth)
@@ -1202,9 +1429,11 @@ namespace YTDownload
             });
 
             if (!hasAnyText) {
+                baseLinksBadgeText = "";
                 linksBadge.SetStyle(Loc.T("links.empty_badge"), Theme.NeutralPillBg, Theme.NeutralPillBorder, Theme.TextMuted);
                 tips.SetToolTip(linksBadge, "");
             } else if (extracted.Urls.Count == 0) {
+                baseLinksBadgeText = "";
                 linksBadge.SetStyle(Loc.T("links.none_badge"), Theme.WarnBg, Theme.WarnBorder, Theme.WarnText);
                 tips.SetToolTip(linksBadge, Loc.T("links.none_tip"));
             } else {
@@ -1212,7 +1441,7 @@ namespace YTDownload
                 if (extracted.PlaylistCount == 1) text += Loc.T("links.playlist_one_suffix");
                 else if (extracted.PlaylistCount > 1) text += Loc.F("links.playlists_suffix", extracted.PlaylistCount);
                 if (extracted.DuplicatesSkipped > 0) text += Loc.F("links.dups_suffix", extracted.DuplicatesSkipped);
-
+                baseLinksBadgeText = text;
                 linksBadge.SetStyle(text, Theme.SuccessBg, Theme.SuccessBorder, Theme.SuccessText);
 
                 var preview = new StringBuilder();
@@ -1227,9 +1456,10 @@ namespace YTDownload
             }
 
             bool hadPreviews = activePreviews.Count > 0;
-            activePreviews = extracted.Urls.Select(LinkPreviewService.GetOrCreatePlaceholder).ToList();
+            activePreviews = extracted.Urls.Select(u => LinkPreviewService.GetOrCreatePlaceholder(u, savedChannelScope)).ToList();
             previewStrip.SetItems(activePreviews);
             if (hadPreviews != (activePreviews.Count > 0)) SyncLinkRowsLayout();
+            UpdateEstimatedSizeSummary();
 
             previewDebounceTimer.Stop();
             if (activePreviews.Any(p => !p.Loaded)) previewDebounceTimer.Start();
@@ -1244,28 +1474,38 @@ namespace YTDownload
         {
             if (previewCts != null) { try { previewCts.Cancel(); previewCts.Dispose(); } catch { } }
             previewCts = new CancellationTokenSource();
-            var urls = activePreviews.Select(p => p.Url).ToList();
-            if (urls.Count == 0) return;
+            var snapshot = activePreviews.ToList();
+            if (snapshot.Count == 0) return;
             var token = previewCts.Token;
-            LinkPreviewService.FetchBatchAsync(urls, token, delegate {
-                Ui(delegate { if (!IsDisposed) previewStrip.Invalidate(); });
+            LinkPreviewService.FetchBatchAsync(snapshot, token, delegate {
+                Ui(delegate {
+                    if (!IsDisposed) {
+                        previewStrip.Invalidate();
+                        UpdateEstimatedSizeSummary();
+                    }
+                });
             });
         }
 
         internal bool AllPreviewsLoaded()
         {
-            return activePreviews.Count > 0 && activePreviews.All(p => p.Loaded);
+            return activePreviews.Count > 0 && activePreviews.All(p => p.Loaded && !p.Scanning);
         }
 
         internal int PreviewCardCount { get { return activePreviews.Count; } }
 
-        internal void LoadPreviewMultiSample()
+        internal void LoadPreviewMultiSample(bool enableCompressDemo)
         {
+            detectedGpu = GpuEncoderKind.NvidiaNvenc;
+            gpuDetected = true;
             engineUpdate = new EngineUpdateInfo { State = EngineUpdateState.UpToDate, LocalVersion = "2026.12.15", RemoteVersion = "2026.12.15" };
             RefreshUpdateButtonAppearance();
-            // 4K60 video (5:14) glued right next to a max-240p video (0:19) + a playlist => demonstrates differing effective resolutions under 1080p cap!
+            if (enableCompressDemo) {
+                compressBox.Checked = true;
+                compressPreset.SelectedIndex = 1; // Balanced (~60% smaller, same resolution)
+            }
             linkRows[0].Input.Text = "https://www.youtube.com/watch?v=LXb3EKWsInQhttps://youtu.be/jNQXAC9IVRw";
-            AddLinkRow("https://www.youtube.com/shorts/Shl_L-iR150", false);
+            AddLinkRow(enableCompressDemo ? "https://www.youtube.com/@jawed" : "https://www.youtube.com/shorts/Shl_L-iR150", false);
             RefreshLinksSummary();
             previewDebounceTimer.Stop();
             TriggerPreviewFetch();
@@ -1388,6 +1628,8 @@ namespace YTDownload
                 Format = selected,
                 NoAudio = !Engine.IsAudio(selected) && savedNoAudio,
                 ForResolve = savedForResolve,
+                Compression = ActiveCompressionMode,
+                ChannelScope = savedChannelScope,
                 CustomName = customNameInput.Text,
                 ReplaceTitle = replaceTitleBox.Checked
             };
@@ -1453,6 +1695,7 @@ namespace YTDownload
             foreach (var row in linkRows) row.SetEnabled(editable);
             previewStrip.Enabled = editable;
             addLink.Enabled = editable;
+            channelScopeBox.Enabled = editable;
             if (!editable) splitLinks.Enabled = clearLinks.Enabled = false;
             else RefreshLinksSummary();
         }
@@ -1472,7 +1715,7 @@ namespace YTDownload
             lastProgress = DateTime.MinValue;
 
             start.Enabled = update.Enabled = quality.Enabled = format.Enabled =
-                noAudioBox.Enabled = resolveBox.Enabled = replaceTitleBox.Enabled =
+                noAudioBox.Enabled = resolveBox.Enabled = compressBox.Enabled = compressPreset.Enabled = replaceTitleBox.Enabled =
                 languageBox.Enabled = browse.Enabled = reset.Enabled = false;
             customNameFrame.SetLocked(true);
             folderFrame.SetLocked(true);
@@ -1599,6 +1842,9 @@ namespace YTDownload
                 AudioFormat = (int)savedAudioOnlyFormat,
                 NoAudio = savedNoAudio,
                 ForResolve = savedForResolve,
+                CompressEnabled = savedCompressEnabled,
+                CompressMode = (int)savedCompressPreset,
+                ChannelScope = (int)savedChannelScope,
                 CustomName = customNameInput.Text,
                 ReplaceTitle = replaceTitleBox.Checked,
                 Language = Loc.CurrentCode,
@@ -1618,6 +1864,11 @@ namespace YTDownload
             savedAudioOnlyFormat = settings.ResolveAudioFormat();
             savedNoAudio = migratedNoAudio;
             savedForResolve = settings.ForResolve ?? true;
+            savedCompressEnabled = settings.CompressEnabled ?? false;
+            CompressionMode candidateCmp = (CompressionMode)(settings.CompressMode ?? (int)CompressionMode.Balanced);
+            savedCompressPreset = Array.IndexOf(CompressionPresetOrder, candidateCmp) >= 0 ? candidateCmp : CompressionMode.Balanced;
+            int rawScope = settings.ChannelScope ?? (int)ChannelTabScope.VideosOnly;
+            savedChannelScope = (rawScope >= 0 && rawScope <= 3) ? (ChannelTabScope)rawScope : ChannelTabScope.VideosOnly;
 
             updatingLanguage = true;
             updatingToggles = true;
@@ -1655,6 +1906,9 @@ namespace YTDownload
             public int AudioFormat { get; set; }
             public bool? NoAudio { get; set; }
             public bool? ForResolve { get; set; }
+            public bool? CompressEnabled { get; set; }
+            public int? CompressMode { get; set; }
+            public int? ChannelScope { get; set; }
             public string CustomName { get; set; }
             public bool? ReplaceTitle { get; set; }
             public string Language { get; set; }

@@ -41,10 +41,10 @@ jobs:
           Copy-Item .\LICENSE -Destination "$stage\LICENSE.txt" -Force
 
           @"
-          YTDownload 2.4 — Video & Playlist Studio (Windows 10/11 x64)
-          ============================================================
+          YTDownload 3.0 — Video, Channel & AI Studio (Windows 10/11 x64)
+          ===============================================================
           Launch: double-click YTDownload.exe.
-          Keep the 'tools' folder next to YTDownload.exe.
+          Portable app — keep the 'tools' folder next to YTDownload.exe.
           "@ | Set-Content -Path "$stage\README.txt" -Encoding UTF8
 
           curl.exe -fsSL "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe" -o "$tools\yt-dlp.exe"
@@ -122,16 +122,21 @@ jobs:
         run: |
           TAG_NAME="${GITHUB_REF_NAME}"
           if [[ ! "${TAG_NAME}" =~ ^v ]]; then
-            TAG_NAME="v2.4.0"
+            TAG_NAME="v3.0.0"
           fi
           NOTES=$(cat <<'EOF'
-          ## YTDownload 2.4 — Clean Video & Playlist Downloader
+          ## YTDownload 3.0 — Full Channels, Smart GPU Compression & AI Dataset Mode
 
-          **One-click downloads — nothing extra to install (`yt-dlp`, `FFmpeg`, and `Deno` are bundled inside):**
+          **One-click portable downloads — nothing extra to install (`yt-dlp`, `FFmpeg`, and `Deno` are bundled inside):**
 
           - **Windows 10 / 11 (64-bit):** Download **`YTDownload-Windows-x64.zip`**, unzip anywhere, and open **`YTDownload.exe`**.
           - **macOS (Apple Silicon M1–M4 & Intel Universal):** Download **`YTDownload-macOS-Universal.dmg`**, open it, and drag **`YTDownload.app`** to `Applications`.
             *(First launch on macOS: right-click `YTDownload.app` → **Open**, or run `xattr -cr /Applications/YTDownload.app` once.)*
+
+          ### What's New in 3.0
+          - **On-the-fly Smart GPU Video Compression (`Compress`):** Shrink 4K/1080p videos by 35%–83% (or cap to `Max 50 / 25 / 10 MB`) **while keeping exact resolution**, accelerated via `NVIDIA NVENC`, `AMD AMF`, `Intel QSV`, and `Apple VideoToolbox`.
+          - **AI Vision Dataset Presets (`720p · 5 fps` & `480p · 4 fps`):** Shrink 2,000+ video batches by up to **97%** while keeping screen UI & text sharp for AI vision models.
+          - **Full YouTube Channel Downloading + Live Size Estimator:** Paste any `@channel` link, filter by **`Videos only`** (default), **`Shorts only`**, **`Streams only`**, or **`All`**, see live total estimated disk size (`~MB / ~GB`), and auto-resume interrupted batches cleanly inside `<Channel Name>/` subfolders.
           EOF
           )
           if gh release view "${TAG_NAME}" >/dev/null 2>&1; then
@@ -140,11 +145,12 @@ jobs:
               release-assets/YTDownload-macOS-Universal.dmg \
               release-assets/YTDownload-macOS-Universal.zip \
               --clobber
+            gh release edit "${TAG_NAME}" --title "YTDownload 3.0 — Windows & macOS" --notes "${NOTES}"
           else
             gh release create "${TAG_NAME}" \
               release-assets/YTDownload-Windows-x64.zip \
               release-assets/YTDownload-macOS-Universal.dmg \
               release-assets/YTDownload-macOS-Universal.zip \
-              --title "YTDownload 2.4 — Windows & macOS" \
+              --title "YTDownload 3.0 — Windows & macOS" \
               --notes "${NOTES}"
           fi

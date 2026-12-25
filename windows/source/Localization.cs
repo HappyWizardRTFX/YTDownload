@@ -94,6 +94,15 @@ namespace YTDownload
             return F("count.files", count);
         }
 
+        public static string VideoCountLabel(int count)
+        {
+            if (currentCode == "en") return count + (count == 1 ? " video" : " videos");
+            if (currentCode == "es") return count + (count == 1 ? " video" : " videos");
+            if (currentCode == "de") return count + (count == 1 ? " Video" : " Videos");
+            if (currentCode == "fr") return count + (count == 1 ? " vidéo" : " vidéos");
+            return F("preview.videos_count", count);
+        }
+
         static string SlavicPlural(int n, string one, string few, string many)
         {
             int mod100 = Math.Abs(n) % 100;
@@ -111,11 +120,12 @@ namespace YTDownload
             var all = new Dictionary<string, Dictionary<string, string>>(StringComparer.OrdinalIgnoreCase);
 
             all["en"] = new Dictionary<string, string> {
-                { "window.title", "YTDownload 2.4 · Video & Playlist Studio" },
+                { "window.title", "YTDownload 3.0 · Video, Channel & AI Studio" },
                 { "header.subtitle", "Videos & playlists, ready for editing and playback" },
                 { "section.links", "LINKS & PLAYLISTS" },
                 { "section.quality", "QUALITY" },
                 { "section.format", "EXPORT FORMAT" },
+                { "section.compress", "SMART COMPRESSION" },
                 { "section.naming", "FILE NAMING" },
                 { "section.folder", "SAVE LOCATION" },
                 { "section.log", "ACTIVITY LOG" },
@@ -128,10 +138,33 @@ namespace YTDownload
                 { "links.dups_suffix", " · {0} dup skipped" },
                 { "links.more_tip", "… and {0} more" },
                 { "preview.playlist_tag", "PLAYLIST" },
+                { "preview.channel_tag", "CHANNEL" },
                 { "preview.audio_tag", "Audio" },
                 { "preview.videos_count", "{0} videos" },
+                { "preview.scanning_count", "Scanning {0}+ videos…" },
+                { "preview.empty_tab", "0 videos in tab" },
                 { "preview.loading", "Loading preview…" },
                 { "preview.remove_tip", "Click × to remove this link" },
+                { "channel.label", "Channel:" },
+                { "channel.videos", "Videos only" },
+                { "channel.shorts", "Shorts only" },
+                { "channel.streams", "Streams only" },
+                { "channel.all", "All (Videos + Shorts + Streams)" },
+                { "tip.channel_scope", "Which tab to scan and download when a YouTube channel link is pasted" },
+                { "chk.compress", "Compress" },
+                { "tip.compress", "Compress downloaded videos on the fly via GPU/FFmpeg (keeps 4K/1080p resolution unless an AI Vision mode is selected)" },
+                { "cmp.light", "Light · Keep Max Detail (~35% smaller · same resolution)" },
+                { "cmp.balanced", "Balanced · Recommended (~60% smaller · same resolution)" },
+                { "cmp.strong", "Strong · High Compression (~75% smaller · same resolution)" },
+                { "cmp.max", "Maximum · Smallest Same-Res (~83% smaller · same resolution)" },
+                { "cmp.mb50", "Target Size · Max 50 MB per video (same resolution)" },
+                { "cmp.mb25", "Target Size · Max 25 MB per video (same resolution)" },
+                { "cmp.mb10", "Target Size · Max 10 MB per video (same resolution)" },
+                { "cmp.ai720", "AI Vision HD · Screen & Text (720p · 5 fps · ~94% smaller)" },
+                { "cmp.ai480", "AI Vision Tiny · Bulk 2000+ Videos (480p · 4 fps · ~97% smaller)" },
+                { "cmp.meta_gpu", "{0}" },
+                { "cmp.meta_est", "{0} · Est. total: {1}" },
+                { "est.badge_suffix", " · {0}" },
                 { "chk.no_audio", "No audio" },
                 { "tip.no_audio", "Strip audio track and save silent video (remembered automatically)" },
                 { "chk.resolve", "Resolve" },
@@ -207,7 +240,7 @@ namespace YTDownload
                 { "log.update_done", "Engine update complete." },
                 { "log.error_prefix", "ERROR: " },
                 { "log.settings_err", "Could not save settings: {0}" },
-                { "footer.left", "YTDownload 2.4 · MP4 / MKV / MOV / WebM · MP3 / M4A / FLAC / WAV" },
+                { "footer.left", "YTDownload 3.0 · GPU Compression · Full Channels · AI Dataset Mode" },
                 { "footer.right", "Shift+Enter to add row · Drag & drop links supported" },
                 { "count.links", "{0} links" },
                 { "count.files", "{0} files" },
@@ -270,15 +303,20 @@ namespace YTDownload
                 { "eng.converting_audio_pct", "Converting audio: {0}%" },
                 { "eng.converting_video_pct", "Converting video: {0}%" },
                 { "eng.updating", "Updating download engine…" },
-                { "eng.updated", "Download engine updated" }
+                { "eng.updated", "Download engine updated" },
+                { "eng.resumed_skip", "Resume: skipped {0} already downloaded video(s) in folder." },
+                { "eng.channel_subfolder", "Saving collection to subfolder: {0}" },
+                { "eng.gpu_fallback", "GPU encoder unavailable for this stream — using CPU encoder." },
+                { "err.channel_tab_empty", "This channel has no videos in the selected tab ({0}). Try switching the Channel filter." }
             };
 
             all["uk"] = new Dictionary<string, string> {
-                { "window.title", "YTDownload 2.4 · Студія завантаження відео та плейлистів" },
+                { "window.title", "YTDownload 3.0 · Студія відео, каналів та AI-стиснення" },
                 { "header.subtitle", "Відео та плейлисти — готові для монтажу й перегляду" },
                 { "section.links", "ПОСИЛАННЯ ТА ПЛЕЙЛИСТИ" },
                 { "section.quality", "ЯКІСТЬ" },
                 { "section.format", "ФОРМАТ ЕКСПОРТУ" },
+                { "section.compress", "РОЗУМНЕ СТИСНЕННЯ" },
                 { "section.naming", "НАЗВА ФАЙЛІВ" },
                 { "section.folder", "ПАПКА ЗБЕРЕЖЕННЯ" },
                 { "section.log", "ЖУРНАЛ ПОДІЙ" },
@@ -291,10 +329,29 @@ namespace YTDownload
                 { "links.dups_suffix", " · дублів: {0}" },
                 { "links.more_tip", "… і ще {0}" },
                 { "preview.playlist_tag", "ПЛЕЙЛИСТ" },
+                { "preview.channel_tag", "КАНАЛ" },
                 { "preview.audio_tag", "Аудіо" },
                 { "preview.videos_count", "{0} відео" },
+                { "preview.scanning_count", "Сканую {0}+ відео…" },
+                { "preview.empty_tab", "0 відео у вкладці" },
                 { "preview.loading", "Завантаження прев'ю…" },
                 { "preview.remove_tip", "Натисніть ×, щоб прибрати це посилання" },
+                { "channel.label", "Канал:" },
+                { "channel.videos", "Лише відео" },
+                { "channel.shorts", "Лише Shorts" },
+                { "channel.streams", "Лише стріми" },
+                { "channel.all", "Усе (Відео + Shorts + Стріми)" },
+                { "chk.compress", "Стискати" },
+                { "cmp.light", "Легке · Макс. деталізація (~35% менше · та сама роздільна здатність)" },
+                { "cmp.balanced", "Збалансоване · Рекомендовано (~60% менше · та сама роздільна здатність)" },
+                { "cmp.strong", "Сильне · Високе стиснення (~75% менше · та сама роздільна здатність)" },
+                { "cmp.max", "Максимальне · Мінімальний розмір (~83% менше · та сама роздільна здатність)" },
+                { "cmp.mb50", "Ліміт розміру · До 50 МБ на відео (та сама роздільна здатність)" },
+                { "cmp.mb25", "Ліміт розміру · До 25 МБ на відео (та сама роздільна здатність)" },
+                { "cmp.mb10", "Ліміт розміру · До 10 МБ на відео (та сама роздільна здатність)" },
+                { "cmp.ai720", "AI Vision HD · Екран і текст (720p · 5 fps · ~94% менше)" },
+                { "cmp.ai480", "AI Vision Tiny · Для 2000+ відео (480p · 4 fps · ~97% менше)" },
+                { "cmp.meta_est", "{0} · Прибл. розмір: {1}" },
                 { "chk.no_audio", "Без звуку" },
                 { "tip.no_audio", "Прибрати звукову доріжку та зберегти відео без звуку" },
                 { "chk.resolve", "Resolve" },
@@ -370,7 +427,7 @@ namespace YTDownload
                 { "log.update_done", "Оновлення рушія завершено." },
                 { "log.error_prefix", "ПОМИЛКА: " },
                 { "log.settings_err", "Не вдалося зберегти налаштування: {0}" },
-                { "footer.left", "YTDownload 2.4 · MP4 / MKV / MOV / WebM · MP3 / M4A / FLAC / WAV" },
+                { "footer.left", "YTDownload 3.0 · GPU-стиснення · Повні канали · AI-режим" },
                 { "footer.right", "Shift+Enter — новий рядок · працює перетягування посилань" },
                 { "count.links", "{0} посилань" },
                 { "count.files", "{0} файлів" },
@@ -437,7 +494,7 @@ namespace YTDownload
             };
 
             all["ko"] = new Dictionary<string, string> {
-                { "window.title", "YTDownload 2.4 · 비디오 & 플레이리스트 스튜디오" },
+                { "window.title", "YTDownload 3.0 · 비디오·채널 & AI 압축 스튜디오" },
                 { "header.subtitle", "영상과 재생목록을 편집 및 재생용으로 바로 저장" },
                 { "section.links", "링크 및 재생목록" },
                 { "section.quality", "화질" },
@@ -456,6 +513,25 @@ namespace YTDownload
                 { "preview.loading", "미리보기 불러오는 중…" },
                 { "preview.remove_tip", "×를 누르면 이 링크를 제거합니다" },
                 { "section.naming", "파일 이름" },
+                { "section.compress", "스마트 압축" },
+                { "preview.channel_tag", "채널" },
+                { "preview.scanning_count", "{0}+개 스캔 중…" },
+                { "channel.label", "채널:" },
+                { "channel.videos", "동영상만" },
+                { "channel.shorts", "Shorts만" },
+                { "channel.streams", "라이브만" },
+                { "channel.all", "전체 (동영상 + Shorts + 라이브)" },
+                { "chk.compress", "압축" },
+                { "cmp.light", "약하게 · 화질 유지 (~35% 절약 · 원본 해상도)" },
+                { "cmp.balanced", "균형 · 추천 (~60% 절약 · 원본 해상도)" },
+                { "cmp.strong", "강하게 · 고압축 (~75% 절약 · 원본 해상도)" },
+                { "cmp.max", "최대 압축 (~83% 절약 · 원본 해상도)" },
+                { "cmp.mb50", "목표 용량 · 영상당 최대 50 MB (원본 해상도)" },
+                { "cmp.mb25", "목표 용량 · 영상당 최대 25 MB (원본 해상도)" },
+                { "cmp.mb10", "목표 용량 · 영상당 최대 10 MB (원본 해상도)" },
+                { "cmp.ai720", "AI 비전 HD · 화면/텍스트 분석 (720p · 5fps · ~94% 절약)" },
+                { "cmp.ai480", "AI 비전 초경량 · 대량 2000+ 영상용 (480p · 4fps · ~97% 절약)" },
+                { "cmp.meta_est", "{0} · 예상 용량: {1}" },
                 { "preview.audio_tag", "오디오" },
                 { "preview.videos_count", "영상 {0}개" },
                 { "chk.resolve", "Resolve" },
@@ -559,7 +635,15 @@ namespace YTDownload
             };
 
             all["es"] = new Dictionary<string, string> {
-                { "window.title", "YTDownload 2.4 · Estudio de Videos y Listas" },
+                { "window.title", "YTDownload 3.0 · Estudio de Videos, Canales e IA" },
+                { "section.compress", "COMPRESIÓN INTELIGENTE" },
+                { "preview.channel_tag", "CANAL" },
+                { "channel.label", "Canal:" },
+                { "channel.videos", "Solo videos" },
+                { "channel.shorts", "Solo Shorts" },
+                { "channel.streams", "Solo directos" },
+                { "channel.all", "Todo (Videos + Shorts + Directos)" },
+                { "chk.compress", "Comprimir" },
                 { "header.subtitle", "Videos y listas listos para edición y reproducción" },
                 { "section.links", "ENLACES Y LISTAS" },
                 { "section.quality", "CALIDAD" },
@@ -675,7 +759,15 @@ namespace YTDownload
             };
 
             all["de"] = new Dictionary<string, string> {
-                { "window.title", "YTDownload 2.4 · Video- & Playlist-Studio" },
+                { "window.title", "YTDownload 3.0 · Video-, Kanal- & KI-Studio" },
+                { "section.compress", "SMARTE KOMPRIMIERUNG" },
+                { "preview.channel_tag", "KANAL" },
+                { "channel.label", "Kanal:" },
+                { "channel.videos", "Nur Videos" },
+                { "channel.shorts", "Nur Shorts" },
+                { "channel.streams", "Nur Streams" },
+                { "channel.all", "Alle (Videos + Shorts + Streams)" },
+                { "chk.compress", "Komprimieren" },
                 { "header.subtitle", "Videos & Playlists bereit für Schnitt und Wiedergabe" },
                 { "section.links", "LINKS & PLAYLISTS" },
                 { "section.quality", "QUALITÄT" },
@@ -791,7 +883,15 @@ namespace YTDownload
             };
 
             all["fr"] = new Dictionary<string, string> {
-                { "window.title", "YTDownload 2.4 · Studio Vidéo & Playlists" },
+                { "window.title", "YTDownload 3.0 · Studio Vidéo, Chaînes & IA" },
+                { "section.compress", "COMPRESSION INTELLIGENTE" },
+                { "preview.channel_tag", "CHAÎNE" },
+                { "channel.label", "Chaîne :" },
+                { "channel.videos", "Vidéos uniquement" },
+                { "channel.shorts", "Shorts uniquement" },
+                { "channel.streams", "Lives uniquement" },
+                { "channel.all", "Tout (Vidéos + Shorts + Lives)" },
+                { "chk.compress", "Compresser" },
                 { "header.subtitle", "Vidéos et playlists prêtes pour le montage et la lecture" },
                 { "section.links", "LIENS ET PLAYLISTS" },
                 { "section.quality", "QUALITÉ" },
@@ -907,7 +1007,15 @@ namespace YTDownload
             };
 
             all["ja"] = new Dictionary<string, string> {
-                { "window.title", "YTDownload 2.4 · 動画・プレイリストスタジオ" },
+                { "window.title", "YTDownload 3.0 · 動画・チャンネル & AI圧縮スタジオ" },
+                { "section.compress", "スマート圧縮" },
+                { "preview.channel_tag", "チャンネル" },
+                { "channel.label", "チャンネル:" },
+                { "channel.videos", "動画のみ" },
+                { "channel.shorts", "Shortsのみ" },
+                { "channel.streams", "配信のみ" },
+                { "channel.all", "すべて (動画 + Shorts + 配信)" },
+                { "chk.compress", "圧縮する" },
                 { "header.subtitle", "動画やプレイリストを編集・再生向けにすぐ保存" },
                 { "section.links", "リンク・プレイリスト" },
                 { "section.quality", "画質" },
@@ -1025,7 +1133,15 @@ namespace YTDownload
             };
 
             all["zh"] = new Dictionary<string, string> {
-                { "window.title", "YTDownload 2.4 · 视频与播放列表工作室" },
+                { "window.title", "YTDownload 3.0 · 视频、频道与 AI 压缩工作室" },
+                { "section.compress", "智能压缩" },
+                { "preview.channel_tag", "频道" },
+                { "channel.label", "频道：" },
+                { "channel.videos", "仅视频" },
+                { "channel.shorts", "仅 Shorts" },
+                { "channel.streams", "仅直播回放" },
+                { "channel.all", "全部 (视频 + Shorts + 直播)" },
+                { "chk.compress", "压缩" },
                 { "header.subtitle", "视频与播放列表，直接适配剪辑与播放" },
                 { "section.links", "链接与播放列表" },
                 { "section.quality", "画质" },

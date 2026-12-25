@@ -1,11 +1,11 @@
 # AGENTS.md — AI Agent & Developer Architecture Guide
 
-This document provides a concise, machine-friendly blueprint of **YTDownload** so AI coding agents and contributors can navigate, modify, build, and verify both native desktop editions without guesswork.
+This document provides a concise, machine-friendly blueprint of **YTDownload 3.0** so AI coding agents and contributors can navigate, modify, build, and verify both native desktop editions without guesswork.
 
 ## 1. Product Philosophy
-- **Zero clutter, zero setup:** A clean, standalone desktop video & playlist downloader with bundled media tools (`yt-dlp`, `ffmpeg`, `ffprobe`, `deno`) and zero runtime dependencies for end users.
+- **Zero clutter, zero setup:** A clean, standalone portable desktop video, playlist & full-channel downloader with bundled media tools (`yt-dlp`, `ffmpeg`, `ffprobe`, `deno`) and zero runtime dependencies for end users.
 - **Two 100% native desktop apps sharing identical UX and feature parity:**
-  - **Windows (`windows/source/`):** Native C# / WinForms targeting `.NET Framework 4.0+` (`csc.exe`, zero external NuGet packages).
+  - **Windows (`windows/source/`):** Native C# / WinForms targeting `.NET Framework 4.0+` (`csc.exe`, C# 5.0, zero external NuGet packages).
   - **macOS (`macos/`):** Native Swift 5 / AppKit targeting `macOS 12.0+` Universal Binary (`arm64` + `x86_64` via `swiftc` + `lipo`, zero external SwiftPM packages).
 
 ## 2. Repository Structure
@@ -18,39 +18,37 @@ YTDownload/
 ├── docs/images/                  # Hero banner, download badges, Windows & macOS UI screenshots
 ├── windows/source/
 │   ├── build.ps1                 # Compiles windows/YTDownload.exe via Framework64 csc.exe (/debug- /optimize+)
-│   ├── MainWindow.cs             # Main layout, settings v7 persistence, CLI flags (--ui-test, --preview-multi)
+│   ├── MainWindow.cs             # Main layout, settings v8 persistence, CLI flags (--ui-test, --preview-compress)
 │   ├── ModernControls.cs         # Custom DPI-scaled dark controls (ModernSelect, ModernCheckBox, SmartUrlBox)
-│   ├── PreviewService.cs         # Async CDN thumbnail + oEmbed + YouTube streamingData resolution/duration parser
-│   ├── Engine.cs                 # Multi-URL parser, yt-dlp runner, FFmpeg Resolve CFR / HDR->SDR pipeline, file naming
+│   ├── PreviewService.cs         # Async CDN thumbnail + oEmbed + streamingData + progressive --lazy-playlist channel scanner
+│   ├── Engine.cs                 # Multi-URL & channel tab parser, GPU probe, SizeEstimator, 2-stage batch pipeline, FFmpeg GPU/CPU
 │   ├── Localization.cs           # 8 languages (en, uk, ko, es, de, fr, ja, zh)
-│   └── UiRegression.cs           # Automated UI, parser, resolution, and settings migration regression suite
+│   └── UiRegression.cs           # Concise core pipeline, parser, compression & settings safety checks
 └── macos/
     ├── build-macos.sh            # Compiles Universal YTDownload.app, generates AppIcon.icns, bundles universal tools
-    ├── Resources/Info.plist      # macOS bundle metadata (io.github.happywizardrtfx.ytdownload)
+    ├── Resources/Info.plist      # macOS bundle metadata (io.github.happywizardrtfx.ytdownload, v3.0.0)
     └── Sources/
         ├── main.swift            # App entry, Edit menu, MainWindowController, --ui-test & --render-preview CLI modes
         ├── StudioControls.swift  # Custom dark AppKit views (StudioSelect, StudioButton, StudioCheckPill, PreviewStripView)
-        ├── Engine.swift          # URLParser, PreviewService, ToolPaths, DownloadEngine, writable yt-dlp updater
+        ├── Engine.swift          # URLParser, SizeEstimator, PreviewService, VideoToolbox GPU probe, pipelined DownloadEngine
         └── Localization.swift    # Identical 8-language localization table
 ```
 
 ## 3. Core Technical Invariants (Keep in Sync Across Both Platforms)
-1. **Offline Glued Multi-URL Parser (`Engine.ExtractUrls` / `URLParser.extractUrls`):**
-   - Splits arbitrarily glued links with zero spaces (e.g. `https://youtu.be/AAAhttps://www.youtube.com/watch?v=BBB`), bare domains (`youtu.be/...`), mixed surrounding text (including glued non-ASCII/Cyrillic text), and strips invisible zero-width characters while deduplicating canonical video/playlist IDs.
-2. **Dynamic Pixel Resolution & Timing Previews (`PreviewService`):**
-   - Extracts real video stream dimensions (`Width×Height`, e.g. `3840×2160`, `1920×1080`, `1080×1920`, `320×240`) and exact duration (`5:14`) from YouTube `streamingData` JSON (balanced-brace extraction + JSON deserialization, with `approxDurationMs` and `yt-dlp` fallbacks).
-   - Recalculates displayed pixel dimensions dynamically when `QUALITY` (`Best`, `1080p`, `720p`, `480p`, `Audio only`) changes, using `effectiveRes = min(width, height)` to match `yt-dlp --format-sort res:<cap>` across both horizontal 16:9 videos and vertical 9:16 Shorts.
-   - Never hides video pixel dimensions when an audio export format (`MP3`, `WAV`, etc.) is selected; only displays `Audio` when a source has no video streams.
-3. **Export Formats & Toggles:**
-   - 10 formats: `MP4 (H.264)` (default), `MP4 (H.265 / HEVC)` (`hvc1` tag), `MKV (Original · Fast Copy)`, `MOV (Apple ProRes 422)`, `MOV (DNxHR HQX · Resolve)`, `WebM (VP9)`, `MP3 (320 kbps)`, `M4A (AAC 320 kbps)`, `FLAC (Lossless)`, `WAV (PCM 24-bit / 48 kHz)`.
-   - `No audio` checkbox (checked by default for video formats): strips audio (`-an`) and downloads video-only stream (`bestvideo*/best`).
-   - `Resolve` checkbox (checked by default): filters raw `MKV`/`WebM` out of video formats and enforces DaVinci Resolve compatibility (CFR `-fps_mode cfr`, even dimensions, 48 kHz audio, HDR → SDR Rec.709 tone-mapping). Unchecking unlocks all 10 formats and fast stream-copy remuxing for SDR H.264/HEVC MP4.
-4. **File Naming (`customName` + `replaceTitle`):**
-   - Starts **empty (`""`)** by default with an explicit gray placeholder explaining that leaving it empty preserves original filenames.
-   - When non-empty and `Replace title` is unchecked: appends ` - <tag>` to original titles (`Video Title - tag.mp4`).
-   - When `Replace title` is checked: replaces original titles and numbers files sequentially with zero-padded indices (`tag 01.mp4`, `tag 02.mp4`, `tag 03.mp4`…; falls back to `video 01.mp4` if input is empty).
-5. **Localization:**
-   - 8 languages (`en` default, `uk`, `ko`, `es`, `de`, `fr`, `ja`, `zh`). Russian (`ru`) is intentionally excluded. Selected language persists automatically to `settings.json`.
+1. **Offline Glued Multi-URL & Channel Scope Parser (`Engine.ExtractUrls` / `URLParser.extractUrls` + `ApplyChannelTabScope`):**
+   - Splits arbitrarily glued links with zero spaces, bare domains, and mixed surrounding text while deduplicating canonical IDs.
+   - Detects YouTube channel URLs (`/@handle`, `/channel/UC...`, `/c/...`, `/user/...`) and scopes them via the `Channel:` selector (`Videos only` -> `/videos` by default, `Shorts only` -> `/shorts`, `Streams only` -> `/streams`, or `All`).
+2. **Progressive Channel Scanner & Live Total Size Estimator (`PreviewService` + `SizeEstimator`):**
+   - Streams `yt-dlp --yes-playlist --flat-playlist --lazy-playlist -j` line-by-line so channels with 2,000+ videos begin displaying counts and `~MB / ~GB` estimates within ~1.8 seconds, caching completed entry lists so clicking `Download` skips re-scanning.
+   - Dynamically recalculates per-card and total `~MB / ~GB` estimates in 0 ms whenever `QUALITY`, `EXPORT FORMAT`, `No audio`, `Compress`, or `CompressionMode` changes.
+3. **Smart GPU Video Compression & AI Dataset Presets (`CompressionMode`):**
+   - **Same-Resolution Presets (`Light`, `Balanced`, `Strong`, `Maximum`, `Target Size Max 50 / 25 / 10 MB`):** Preserve exact selected pixel dimensions (e.g. `3840×2160` stays `3840×2160`) using hardware GPU encoders (`hevc_nvenc`/`h264_nvenc`, `amf`, `qsv`, `hevc_videotoolbox`/`h264_videotoolbox`) probed via a 1-frame lavfi encode, with automatic transparent fallback to CPU (`libx265`/`libx264`).
+   - **AI Vision Presets (`AI Vision HD 720p · 5 fps`, `AI Vision Tiny 480p · 4 fps`):** Cap `yt-dlp` download resolution (`--format-sort res:720` / `res:480`) for fast network transfer and encode long-GOP CFR video (~94%–97% smaller) preserving sharp UI/text readability for vision models.
+4. **2,000-Video Bulk Reliability:**
+   - Multi-video playlists and channels save into `<Save Location>/<Channel or Playlist Name>/` and record completed video IDs + mode signatures in `.ytdownload-done.txt` for instant auto-resume.
+   - 2-stage Producer/Consumer queue downloads Video `N+1` while FFmpeg GPU/CPU compresses Video `N`.
+5. **Export Formats, Toggles, Naming & Localization:**
+   - 10 formats (`MP4 H.264`, `MP4 HEVC`, `MKV`, `MOV ProRes 422`, `MOV DNxHR HQX`, `WebM VP9`, `MP3`, `M4A`, `FLAC`, `WAV`), `No audio` + `Resolve` toggles, empty-by-default `FILE NAMING` + `Replace title` (`01, 02, 03…`), and 8 languages (`en` default, `uk`, `ko`, `es`, `de`, `fr`, `ja`, `zh`; no `ru`).
 
 ## 4. Build & Automated Verification Commands
 
@@ -58,9 +56,8 @@ YTDownload/
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\windows\source\build.ps1
 $p = Start-Process -FilePath .\windows\YTDownload.exe -ArgumentList @('--ui-test', 'report.json') -Wait -PassThru
-if ($p.ExitCode -ne 0) { throw "UI regression failed" }
+if ($p.ExitCode -ne 0) { throw "Core regression failed" }
 ```
-*(Note: Windows `csc.exe` targets C# 5.0 — avoid C# 6+ syntax such as `?.` or `$""` string interpolation in `windows/source/*.cs`.)*
 
 ### macOS
 ```bash

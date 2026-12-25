@@ -1,5 +1,6 @@
 using System;
 using System.Collections;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
@@ -29,6 +30,165 @@ namespace YTDownload
         Wav = 13
     }
 
+    internal enum CompressionMode
+    {
+        None = 0,
+        Light = 1,
+        Balanced = 2,
+        Strong = 3,
+        Maximum = 4,
+        Target50Mb = 5,
+        Target25Mb = 6,
+        Target10Mb = 7,
+        AiVision720p = 8,
+        AiVision480p = 9
+    }
+
+    internal enum ChannelTabScope
+    {
+        VideosOnly = 0,
+        ShortsOnly = 1,
+        StreamsOnly = 2,
+        All = 3
+    }
+
+    internal enum GpuEncoderKind
+    {
+        None = 0,
+        NvidiaNvenc = 1,
+        AmdAmf = 2,
+        IntelQsv = 3
+    }
+
+    internal sealed class CachedPlaylistEntry
+    {
+        public string Url = "";
+        public string Title = "";
+        public string Id = "";
+        public int DurationSeconds;
+        public bool IsUnavailablePlaceholder;
+    }
+
+    internal sealed class CachedCollectionInfo
+    {
+        public string ScopedUrl = "";
+        public string Title = "";
+        public readonly List<CachedPlaylistEntry> Entries = new List<CachedPlaylistEntry>();
+        public bool Complete;
+    }
+
+    internal static class SizeEstimator
+    {
+        public static bool IsAiVision(CompressionMode mode)
+        {
+            return mode == CompressionMode.AiVision720p || mode == CompressionMode.AiVision480p;
+        }
+
+        public static int TargetMbFor(CompressionMode mode)
+        {
+            switch (mode) {
+                case CompressionMode.Target50Mb: return 50;
+                case CompressionMode.Target25Mb: return 25;
+                case CompressionMode.Target10Mb: return 10;
+                default: return 0;
+            }
+        }
+
+        public static long EstimateSingleVideoBytes(int durationSeconds, int streamWidth, int streamHeight, int heightCap,
+            ExportFormat format, bool noAudio, CompressionMode compression)
+        {
+            if (durationSeconds <= 0) return 0;
+            double dur = durationSeconds;
+
+            if (Engine.IsAudio(format)) {
+                double audioKbps = format == ExportFormat.Wav ? 2304.0
+                    : format == ExportFormat.Flac ? 920.0
+                    : 320.0;
+                return Math.Max(16384L, (long)Math.Round(dur * audioKbps * 125.0));
+            }
+
+            if (compression == CompressionMode.AiVision480p) {
+                double ai480Kbps = 95.0 + (noAudio ? 0.0 : 48.0);
+                return Math.Max(24576L, (long)Math.Round(dur * ai480Kbps * 125.0));
+            }
+            if (compression == CompressionMode.AiVision720p) {
+                double ai720Kbps = 215.0 + (noAudio ? 0.0 : 48.0);
+                return Math.Max(32768L, (long)Math.Round(dur * ai720Kbps * 125.0));
+            }
+
+            int shortSide;
+            if (streamWidth > 0 && streamHeight > 0) {
+                shortSide = Math.Min(streamWidth, streamHeight);
+                if (heightCap > 0 && shortSide > heightCap) shortSide = heightCap;
+            } else {
+                shortSide = heightCap > 0 ? heightCap : 1080;
+            }
+
+            double baseVideoKbps;
+            if (Engine.IsMov(format) && compression == CompressionMode.None) {
+                baseVideoKbps = shortSide >= 2160 ? 380000.0 : shortSide >= 1080 ? 115000.0 : 52000.0;
+            } else {
+                if (shortSide >= 2160) baseVideoKbps = 17500.0;
+                else if (shortSide >= 1440) baseVideoKbps = 9200.0;
+                else if (shortSide >= 1080) baseVideoKbps = 4500.0;
+                else if (shortSide >= 720) baseVideoKbps = 2350.0;
+                else if (shortSide >= 480) baseVideoKbps = 1150.0;
+                else baseVideoKbps = 580.0;
+
+                if (format == ExportFormat.Mp4Hevc) baseVideoKbps *= 0.72;
+                else if (format == ExportFormat.MkvCopy || format == ExportFormat.WebmVp9) baseVideoKbps *= 0.78;
+            }
+
+            double mult = 1.0;
+            switch (compression) {
+                case CompressionMode.Light: mult = 0.65; break;
+                case CompressionMode.Balanced: mult = 0.42; break;
+                case CompressionMode.Strong: mult = 0.27; break;
+                case CompressionMode.Maximum: mult = 0.17; break;
+                case CompressionMode.Target50Mb:
+                case CompressionMode.Target25Mb:
+                case CompressionMode.Target10Mb:
+                    mult = 0.45;
+                    break;
+            }
+
+            double audKbps = 0.0;
+            if (!noAudio) {
+                if (compression == CompressionMode.None)
+                    audKbps = Engine.IsMov(format) ? 1536.0 : 320.0;
+                else if (compression == CompressionMode.Light || compression == CompressionMode.Balanced)
+                    audKbps = 128.0;
+                else
+                    audKbps = 80.0;
+            }
+
+            long estimated = Math.Max(32768L, (long)Math.Round(dur * (baseVideoKbps * mult + audKbps) * 125.0));
+            int capMb = TargetMbFor(compression);
+            if (capMb > 0) {
+                long capBytes = capMb * 1024L * 1024L;
+                if (estimated > capBytes) estimated = capBytes;
+            }
+            return estimated;
+        }
+
+        public static string FormatBytes(long bytes)
+        {
+            if (bytes <= 0) return "";
+            double mb = bytes / (1024.0 * 1024.0);
+            if (mb < 1.0) {
+                int kb = Math.Max(1, (int)Math.Round(bytes / 1024.0));
+                return "~" + kb.ToString(CultureInfo.InvariantCulture) + " KB";
+            }
+            if (mb < 1024.0) {
+                string fmt = mb >= 100.0 ? "0" : (mb >= 10.0 ? "0.0" : "0.00");
+                return "~" + mb.ToString(fmt, CultureInfo.InvariantCulture) + " MB";
+            }
+            double gb = mb / 1024.0;
+            string gFmt = gb >= 100.0 ? "0" : "0.0";
+            return "~" + gb.ToString(gFmt, CultureInfo.InvariantCulture) + " GB";
+        }
+    }
+
     internal sealed class DownloadRequest
     {
         public string Url, Folder;
@@ -37,6 +197,8 @@ namespace YTDownload
         public ExportFormat Format;
         public bool NoAudio;
         public bool ForResolve = true;
+        public CompressionMode Compression = CompressionMode.None;
+        public ChannelTabScope ChannelScope = ChannelTabScope.VideosOnly;
         public string CustomName = "";
         public bool ReplaceTitle;
     }
@@ -145,6 +307,110 @@ namespace YTDownload
         public static bool IsYouTubeHost(Uri uri)
         {
             return uri != null && IsYouTubeHost(uri.DnsSafeHost);
+        }
+
+        public static bool IsYouTubeChannelUrl(Uri uri)
+        {
+            if (uri == null || !IsYouTubeHost(uri)) return false;
+            if (PlaylistId(uri).Length > 0) return false;
+            string path = uri.AbsolutePath.TrimEnd('/');
+            return path.StartsWith("/@", StringComparison.Ordinal) ||
+                path.StartsWith("/channel/", StringComparison.OrdinalIgnoreCase) ||
+                path.StartsWith("/c/", StringComparison.OrdinalIgnoreCase) ||
+                path.StartsWith("/user/", StringComparison.OrdinalIgnoreCase);
+        }
+
+        public static string ExtractYouTubeChannelBaseUrl(Uri uri)
+        {
+            if (!IsYouTubeChannelUrl(uri)) return uri != null ? uri.AbsoluteUri : "";
+            string[] segs = uri.AbsolutePath.Trim('/').Split('/');
+            if (segs.Length == 0) return uri.AbsoluteUri;
+            string basePath;
+            if (segs[0].StartsWith("@", StringComparison.Ordinal)) {
+                basePath = "/" + segs[0];
+            } else if (segs.Length >= 2 &&
+                       (segs[0].Equals("channel", StringComparison.OrdinalIgnoreCase) ||
+                        segs[0].Equals("c", StringComparison.OrdinalIgnoreCase) ||
+                        segs[0].Equals("user", StringComparison.OrdinalIgnoreCase))) {
+                basePath = "/" + segs[0] + "/" + segs[1];
+            } else {
+                basePath = "/" + String.Join("/", segs);
+            }
+            return "https://www.youtube.com" + basePath;
+        }
+
+        public static string ApplyChannelTabScope(Uri uri, ChannelTabScope scope)
+        {
+            if (uri == null || !IsYouTubeChannelUrl(uri)) return uri != null ? uri.AbsoluteUri : "";
+            string baseUrl = ExtractYouTubeChannelBaseUrl(uri);
+            switch (scope) {
+                case ChannelTabScope.VideosOnly: return baseUrl + "/videos";
+                case ChannelTabScope.ShortsOnly: return baseUrl + "/shorts";
+                case ChannelTabScope.StreamsOnly: return baseUrl + "/streams";
+                default: return baseUrl;
+            }
+        }
+
+        public static int EffectiveDownloadHeight(int requestedHeight, CompressionMode compression)
+        {
+            if (compression == CompressionMode.AiVision480p)
+                return requestedHeight > 0 ? Math.Min(requestedHeight, 480) : 480;
+            if (compression == CompressionMode.AiVision720p)
+                return requestedHeight > 0 ? Math.Min(requestedHeight, 720) : 720;
+            return requestedHeight;
+        }
+
+        static readonly object GpuProbeLock = new object();
+        static GpuEncoderKind? cachedGpuKind;
+
+        public static GpuEncoderKind ProbeBestGpuEncoder(string toolsDir)
+        {
+            lock (GpuProbeLock) {
+                if (cachedGpuKind.HasValue) return cachedGpuKind.Value;
+                string ffmpeg = Path.Combine(toolsDir ?? "", "ffmpeg.exe");
+                if (!File.Exists(ffmpeg)) {
+                    cachedGpuKind = GpuEncoderKind.None;
+                    return GpuEncoderKind.None;
+                }
+                var candidates = new[] {
+                    new { Kind = GpuEncoderKind.NvidiaNvenc, Codec = "hevc_nvenc" },
+                    new { Kind = GpuEncoderKind.AmdAmf, Codec = "hevc_amf" },
+                    new { Kind = GpuEncoderKind.IntelQsv, Codec = "hevc_qsv" }
+                };
+                foreach (var c in candidates) {
+                    if (TryProbeEncoder(ffmpeg, c.Codec)) {
+                        cachedGpuKind = c.Kind;
+                        return c.Kind;
+                    }
+                }
+                cachedGpuKind = GpuEncoderKind.None;
+                return GpuEncoderKind.None;
+            }
+        }
+
+        static bool TryProbeEncoder(string ffmpegPath, string codecName)
+        {
+            try {
+                var psi = new ProcessStartInfo(ffmpegPath,
+                    "-hide_banner -loglevel error -f lavfi -i color=c=black:s=256x144:d=0.05:r=10 -c:v " + codecName + " -f null -") {
+                    UseShellExecute = false, CreateNoWindow = true,
+                    RedirectStandardOutput = true, RedirectStandardError = true
+                };
+                using (var p = Process.Start(psi)) {
+                    if (!p.WaitForExit(2500)) { try { p.Kill(); } catch { } return false; }
+                    return p.ExitCode == 0;
+                }
+            } catch { return false; }
+        }
+
+        public static string GpuDisplayLabel(GpuEncoderKind kind)
+        {
+            switch (kind) {
+                case GpuEncoderKind.NvidiaNvenc: return "GPU: NVIDIA NVENC";
+                case GpuEncoderKind.AmdAmf: return "GPU: AMD AMF";
+                case GpuEncoderKind.IntelQsv: return "GPU: Intel QSV";
+                default: return "CPU: x264 / x265";
+            }
         }
 
         public static bool IsPlaylistUrl(Uri uri)
@@ -540,7 +806,8 @@ namespace YTDownload
                     aggregate.Files.Add(DownloadVideo(request, url.AbsoluteUri, folder, "", null, null, seq, reportProgress, token));
                     return;
                 }
-                DownloadCollection(request, url, folder, reportProgress, aggregate, seq, token);
+                Uri scopedChannel = IsYouTubeChannelUrl(url) ? new Uri(ApplyChannelTabScope(url, request.ChannelScope)) : url;
+                DownloadCollection(request, scopedChannel, folder, reportProgress, aggregate, seq, token);
                 return;
             }
 
@@ -551,7 +818,7 @@ namespace YTDownload
             var data = json.Deserialize<Dictionary<string, object>>(output);
             object items;
             if (data != null && data.TryGetValue("entries", out items) && items is IList) {
-                DownloadCollectionData(request, data, url, folder, reportProgress, aggregate, seq, token);
+                DownloadCollectionData(request, data, url, false, folder, reportProgress, aggregate, seq, token);
                 return;
             }
             if (data != null && (Flag(data, "is_live") || Text(data, "live_status") == "is_upcoming"))
@@ -564,65 +831,230 @@ namespace YTDownload
         void DownloadCollection(DownloadRequest request, Uri url, string folder,
             Action<string, int> reportProgress, DownloadResult aggregate, SequenceCounter seq, CancellationToken token)
         {
+            bool isChannel = IsYouTubeChannelUrl(url);
+            CachedCollectionInfo cached = LinkPreviewService.TryGetCompletedCollection(url.AbsoluteUri);
+            if (cached != null && cached.Entries.Count > 0) {
+                DownloadCollectionEntries(request, cached.Title, cached.Entries, isChannel, folder, reportProgress, aggregate, seq, token);
+                return;
+            }
+
             reportProgress(Loc.T("eng.reading_playlist"), -1);
             var args = BaseArguments();
             args.AddRange(new[] { "--yes-playlist", "--flat-playlist", "--dump-single-json", "--skip-download", "--", url.AbsoluteUri });
-            string output = Runner.Run(Path.Combine(tools, "yt-dlp.exe"), args, null, log, token);
+            string output;
+            try {
+                output = Runner.Run(Path.Combine(tools, "yt-dlp.exe"), args, null, log, token);
+            } catch (ToolExitException ex) {
+                if (ex.Message.IndexOf("does not have a", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                    ex.Message.IndexOf("tab", StringComparison.OrdinalIgnoreCase) >= 0 && isChannel) {
+                    throw new InvalidDataException(Loc.F("err.channel_tab_empty", request.ChannelScope));
+                }
+                throw;
+            }
             var playlist = json.Deserialize<Dictionary<string, object>>(output);
             object items;
             if (playlist == null || !playlist.TryGetValue("entries", out items) || !(items is IList))
                 throw new InvalidDataException(Loc.T("err.playlist_fetch"));
-            DownloadCollectionData(request, playlist, url, folder, reportProgress, aggregate, seq, token);
+            DownloadCollectionData(request, playlist, url, isChannel, folder, reportProgress, aggregate, seq, token);
         }
 
-        void DownloadCollectionData(DownloadRequest request, Dictionary<string, object> playlist, Uri parentUri, string folder,
+        void DownloadCollectionData(DownloadRequest request, Dictionary<string, object> playlist, Uri parentUri, bool isChannel, string folder,
             Action<string, int> reportProgress, DownloadResult aggregate, SequenceCounter seq, CancellationToken token)
         {
-            var entries = new List<PlaylistEntry>();
+            var entries = new List<CachedPlaylistEntry>();
             object items;
             if (playlist.TryGetValue("entries", out items)) CollectEntries(items, parentUri, entries);
             if (entries.Count == 0) throw new InvalidDataException(Loc.T("err.playlist_empty"));
-
             string playlistTitle = Text(playlist, "title");
-            log(Loc.F("eng.playlist_header", playlistTitle.Length > 0 ? " — " + playlistTitle : "", entries.Count));
+            if (String.IsNullOrWhiteSpace(playlistTitle)) playlistTitle = Text(playlist, "channel");
+            DownloadCollectionEntries(request, playlistTitle, entries, isChannel, folder, reportProgress, aggregate, seq, token);
+        }
+
+        sealed class RawVideoJob
+        {
+            public string ScratchDir;
+            public string SourcePath;
+            public string Title;
+            public string EntryId;
+            public string Prefix;
+            public string Position;
+            public string Caption;
+        }
+
+        void DownloadCollectionEntries(DownloadRequest request, string playlistTitle, List<CachedPlaylistEntry> entries, bool isChannel, string folder,
+            Action<string, int> reportProgress, DownloadResult aggregate, SequenceCounter seq, CancellationToken token)
+        {
+            if (entries == null || entries.Count == 0) throw new InvalidDataException(Loc.T("err.playlist_empty"));
+
+            string targetFolder = folder;
+            bool useSubfolder = (entries.Count > 1 || isChannel) && !String.IsNullOrWhiteSpace(playlistTitle);
+            if (useSubfolder) {
+                targetFolder = Path.Combine(folder, SafeName(playlistTitle));
+                Directory.CreateDirectory(targetFolder);
+                log(Loc.F("eng.channel_subfolder", targetFolder));
+            }
+
+            log(Loc.F("eng.playlist_header", !String.IsNullOrEmpty(playlistTitle) ? " — " + playlistTitle : "", entries.Count));
             int savedBefore = aggregate.Files.Count;
             Exception firstFailure = null;
+            object failLock = new object();
             int digits = Math.Max(2, entries.Count.ToString(CultureInfo.InvariantCulture).Length);
             if (digits > seq.MinDigits) seq.MinDigits = digits;
 
+            // Load auto-resume archive (.ytdownload-done.txt) so interrupted 2,000-video runs skip finished videos immediately
+            string archivePath = Path.Combine(targetFolder, ".ytdownload-done.txt");
+            var doneMap = LoadResumeArchive(archivePath);
+            string modeSig = ((int)request.Format).ToString(CultureInfo.InvariantCulture) + "|" +
+                             ((int)request.Compression).ToString(CultureInfo.InvariantCulture) + "|" +
+                             EffectiveDownloadHeight(request.Height, request.Compression).ToString(CultureInfo.InvariantCulture) + "|" +
+                             (request.NoAudio ? "1" : "0");
+
+            var pendingIndices = new List<int>();
+            int resumedSkipped = 0;
             for (int i = 0; i < entries.Count; i++) {
-                token.ThrowIfCancellationRequested();
-                string position = (i + 1).ToString(CultureInfo.InvariantCulture);
-                string caption = Loc.F("eng.video_caption", i + 1, entries.Count);
-                var entry = entries[i];
-                try {
-                    if (entry.IsUnavailablePlaceholder)
-                        throw new InvalidDataException(Loc.T("err.unavailable_item"));
-                    if (String.IsNullOrEmpty(entry.Url))
-                        throw new InvalidDataException(Loc.T("err.no_item_url"));
-                    string prefix = entries.Count > 1 ? position.PadLeft(digits, '0') + " - " : "";
-                    aggregate.Files.Add(DownloadVideo(request, entry.Url, folder, prefix, null, null, seq,
-                        (message, percent) => reportProgress(caption + " · " + message, percent), token));
-                } catch (Exception ex) {
-                    if (!CanSkipVideo(ex)) throw;
-                    if (firstFailure == null) firstFailure = ex;
-                    aggregate.Skipped++;
-                    string titleTag = entry.Title.Length == 0 ? "" : " «" + entry.Title + "»";
-                    log(Loc.F("eng.skipped_video", position, titleTag, FirstLine(ex.Message)));
+                var e = entries[i];
+                string savedPath;
+                if (!String.IsNullOrEmpty(e.Id) && doneMap.TryGetValue(e.Id + "|" + modeSig, out savedPath) && File.Exists(savedPath)) {
+                    aggregate.Files.Add(savedPath);
+                    if (request.ReplaceTitle) seq.Next++;
+                    resumedSkipped++;
+                    continue;
                 }
+                pendingIndices.Add(i);
+            }
+            if (resumedSkipped > 0)
+                log(Loc.F("eng.resumed_skip", resumedSkipped));
+            if (pendingIndices.Count == 0)
+                return;
+
+            if (pendingIndices.Count == 1) {
+                int idx = pendingIndices[0];
+                var entry = entries[idx];
+                string position = (idx + 1).ToString(CultureInfo.InvariantCulture);
+                string caption = Loc.F("eng.video_caption", idx + 1, entries.Count);
+                if (entry.IsUnavailablePlaceholder) throw new InvalidDataException(Loc.T("err.unavailable_item"));
+                if (String.IsNullOrEmpty(entry.Url)) throw new InvalidDataException(Loc.T("err.no_item_url"));
+                string prefix = entries.Count > 1 ? position.PadLeft(digits, '0') + " - " : "";
+                string saved = DownloadVideo(request, entry.Url, targetFolder, prefix, entry.Title, entry.Id, seq,
+                    (message, percent) => reportProgress(caption + " · " + message, percent), token);
+                aggregate.Files.Add(saved);
+                if (!String.IsNullOrEmpty(entry.Id)) AppendResumeArchive(archivePath, entry.Id + "|" + modeSig, saved);
+                return;
+            }
+
+            // 2-Stage Pipelined Producer/Consumer: Download Video N+1 while GPU/CPU compresses Video N!
+            using (var queue = new BlockingCollection<RawVideoJob>(2))
+            using (var pipelineCts = CancellationTokenSource.CreateLinkedTokenSource(token)) {
+                CancellationToken pToken = pipelineCts.Token;
+                Exception fatalProducerError = null;
+
+                var producer = Task.Run(delegate {
+                    try {
+                        foreach (int idx in pendingIndices) {
+                            pToken.ThrowIfCancellationRequested();
+                            string position = (idx + 1).ToString(CultureInfo.InvariantCulture);
+                            string caption = Loc.F("eng.video_caption", idx + 1, entries.Count);
+                            var entry = entries[idx];
+                            try {
+                                if (entry.IsUnavailablePlaceholder)
+                                    throw new InvalidDataException(Loc.T("err.unavailable_item"));
+                                if (String.IsNullOrEmpty(entry.Url))
+                                    throw new InvalidDataException(Loc.T("err.no_item_url"));
+                                string prefix = entries.Count > 1 ? position.PadLeft(digits, '0') + " - " : "";
+                                RawVideoJob raw = FetchRawVideoToScratch(request, entry.Url, targetFolder, prefix,
+                                    entry.Title, entry.Id, position, caption,
+                                    (msg, pct) => reportProgress(caption + " · " + msg, pct), pToken);
+                                queue.Add(raw, pToken);
+                            } catch (OperationCanceledException) {
+                                throw;
+                            } catch (Exception ex) {
+                                if (!CanSkipVideo(ex)) {
+                                    fatalProducerError = ex;
+                                    pipelineCts.Cancel();
+                                    break;
+                                }
+                                lock (failLock) {
+                                    if (firstFailure == null) firstFailure = ex;
+                                    aggregate.Skipped++;
+                                }
+                                string titleTag = entry.Title.Length == 0 ? "" : " «" + entry.Title + "»";
+                                log(Loc.F("eng.skipped_video", position, titleTag, FirstLine(ex.Message)));
+                            }
+                        }
+                    } catch (OperationCanceledException) {
+                    } finally {
+                        queue.CompleteAdding();
+                    }
+                });
+
+                try {
+                    foreach (RawVideoJob job in queue.GetConsumingEnumerable(pToken)) {
+                        try {
+                            string saved = FinalizeRawVideo(request, job, targetFolder, seq,
+                                (msg, pct) => reportProgress(job.Caption + " · " + msg, pct), pToken);
+                            aggregate.Files.Add(saved);
+                            if (!String.IsNullOrEmpty(job.EntryId))
+                                AppendResumeArchive(archivePath, job.EntryId + "|" + modeSig, saved);
+                        } catch (OperationCanceledException) {
+                            CleanupScratchSafe(job.ScratchDir);
+                            throw;
+                        } catch (Exception ex) {
+                            if (!CanSkipVideo(ex)) {
+                                pipelineCts.Cancel();
+                                throw;
+                            }
+                            lock (failLock) {
+                                if (firstFailure == null) firstFailure = ex;
+                                aggregate.Skipped++;
+                            }
+                            string titleTag = String.IsNullOrEmpty(job.Title) ? "" : " «" + job.Title + "»";
+                            log(Loc.F("eng.skipped_video", job.Position, titleTag, FirstLine(ex.Message)));
+                        }
+                    }
+                    producer.Wait();
+                } finally {
+                    pipelineCts.Cancel();
+                    try { producer.Wait(2000); } catch { }
+                    RawVideoJob leftover;
+                    while (queue.TryTake(out leftover)) CleanupScratchSafe(leftover.ScratchDir);
+                }
+
+                if (fatalProducerError != null) throw fatalProducerError;
+                token.ThrowIfCancellationRequested();
             }
 
             if (aggregate.Files.Count == savedBefore)
                 throw new IOException(Loc.F("err.playlist_all_failed", firstFailure != null ? firstFailure.Message : ""), firstFailure);
         }
 
-        sealed class PlaylistEntry
+        static Dictionary<string, string> LoadResumeArchive(string archivePath)
         {
-            public string Url = "", Title = "", Id = "";
-            public bool IsUnavailablePlaceholder;
+            var map = new Dictionary<string, string>(StringComparer.Ordinal);
+            try {
+                if (!File.Exists(archivePath)) return map;
+                foreach (string line in File.ReadAllLines(archivePath, Encoding.UTF8)) {
+                    int tab = line.IndexOf('\t');
+                    if (tab <= 0) continue;
+                    map[line.Substring(0, tab)] = line.Substring(tab + 1).Trim();
+                }
+            } catch { }
+            return map;
         }
 
-        static void CollectEntries(object entriesObj, Uri parentUri, List<PlaylistEntry> output)
+        static void AppendResumeArchive(string archivePath, string key, string savedPath)
+        {
+            try {
+                File.AppendAllText(archivePath, key + "\t" + savedPath + Environment.NewLine, Encoding.UTF8);
+            } catch { }
+        }
+
+        void CleanupScratchSafe(string scratch)
+        {
+            if (String.IsNullOrEmpty(scratch)) return;
+            try { if (Directory.Exists(scratch)) Directory.Delete(scratch, true); } catch { }
+        }
+
+        internal static void CollectEntries(object entriesObj, Uri parentUri, List<CachedPlaylistEntry> output)
         {
             var list = entriesObj as IList;
             if (list == null) return;
@@ -634,14 +1066,23 @@ namespace YTDownload
                     CollectEntries(nested, parentUri, output);
                     continue;
                 }
+                string liveStatus = Text(entry, "live_status");
+                if (Flag(entry, "is_live") || liveStatus == "is_live" || liveStatus == "is_upcoming")
+                    continue;
                 string title = Text(entry, "title");
                 string id = Text(entry, "id");
                 bool unavailable = (title == "[Deleted video]" || title == "[Private video]") &&
                     String.IsNullOrEmpty(Text(entry, "channel")) && String.IsNullOrEmpty(Text(entry, "uploader"));
-                output.Add(new PlaylistEntry {
-                    Url = ResolveEntryUrl(entry, parentUri, id),
+                string resolvedUrl = ResolveEntryUrl(entry, parentUri, id);
+                double durVal;
+                int durSec = Double.TryParse(Text(entry, "duration"), NumberStyles.Float, CultureInfo.InvariantCulture, out durVal) && durVal > 0
+                    ? (int)Math.Round(durVal)
+                    : (resolvedUrl.IndexOf("/shorts/", StringComparison.OrdinalIgnoreCase) >= 0 ? 35 : 0);
+                output.Add(new CachedPlaylistEntry {
+                    Url = resolvedUrl,
                     Title = title,
                     Id = id,
+                    DurationSeconds = durSec,
                     IsUnavailablePlaceholder = unavailable
                 });
             }
@@ -676,8 +1117,8 @@ namespace YTDownload
                     @"no space left|not enough space|disk full|permission denied|access is denied", RegexOptions.IgnoreCase));
         }
 
-        string DownloadVideo(DownloadRequest request, string url, string folder, string prefix,
-            string knownTitle, string knownId, SequenceCounter seq, Action<string, int> reportProgress, CancellationToken token)
+        RawVideoJob FetchRawVideoToScratch(DownloadRequest request, string url, string folder, string prefix,
+            string knownTitle, string knownId, string position, string caption, Action<string, int> reportProgress, CancellationToken token)
         {
             string scratch = Path.Combine(folder, ".ytdownload-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(scratch);
@@ -686,20 +1127,20 @@ namespace YTDownload
             string id = knownId ?? "";
             bool loggedTitle = false;
             bool filteredLive = false;
-            bool preserveSource = false;
             try
             {
                 reportProgress(Loc.T("eng.fetching"), -1);
                 string downloader = Path.Combine(tools, "yt-dlp.exe");
+                int effectiveHeight = EffectiveDownloadHeight(request.Height, request.Compression);
                 var downloadArgs = BaseArguments();
                 downloadArgs.AddRange(new[] {
                     "--no-playlist", "--no-simulate",
                     "--match-filter", "!is_live & live_status!=is_upcoming",
-                    "--format", Selector(request.Height, request.Format, request.NoAudio)
+                    "--format", Selector(effectiveHeight, request.Format, request.NoAudio)
                 });
-                if (request.Height > 0 && !IsAudio(request.Format)) {
+                if (effectiveHeight > 0 && !IsAudio(request.Format)) {
                     downloadArgs.Add("--format-sort");
-                    downloadArgs.Add("res:" + request.Height.ToString(CultureInfo.InvariantCulture));
+                    downloadArgs.Add("res:" + effectiveHeight.ToString(CultureInfo.InvariantCulture));
                 }
                 downloadArgs.AddRange(new[] {
                     "--concurrent-fragments", "4",
@@ -762,17 +1203,40 @@ namespace YTDownload
                     throw new IOException(Loc.T("err.unexpected_path"));
 
                 if (!loggedTitle && !String.IsNullOrWhiteSpace(title)) log(Loc.F("eng.video_title", title));
-                var media = Probe(source, token);
+                return new RawVideoJob {
+                    ScratchDir = scratch,
+                    SourcePath = source,
+                    Title = title,
+                    EntryId = id,
+                    Prefix = prefix,
+                    Position = position,
+                    Caption = caption
+                };
+            }
+            catch
+            {
+                CleanupScratchSafe(scratch);
+                throw;
+            }
+        }
+
+        string FinalizeRawVideo(DownloadRequest request, RawVideoJob job, string folder,
+            SequenceCounter seq, Action<string, int> reportProgress, CancellationToken token)
+        {
+            bool preserveSource = false;
+            try
+            {
+                var media = Probe(job.SourcePath, token);
                 string ext = ExtensionFor(request.Format);
-                string converted = Path.Combine(scratch, "ready" + ext);
+                string converted = Path.Combine(job.ScratchDir, "ready" + ext);
                 try {
-                    Convert(source, converted, request.Format, request.NoAudio, request.ForResolve, media, token, reportProgress);
+                    Convert(job.SourcePath, converted, request.Format, request.NoAudio, request.ForResolve, request.Compression, media, token, reportProgress);
                     Verify(converted, request.Format, request.NoAudio, media, token);
                 } catch (OperationCanceledException) { throw; }
                 catch (Exception ex) {
                     preserveSource = true;
                     try { if (File.Exists(converted)) File.Delete(converted); } catch { }
-                    string message = Loc.F("err.convert_failed", source, ex.Message);
+                    string message = Loc.F("err.convert_failed", job.SourcePath, ex.Message);
                     if (CanSkipVideo(ex)) throw new InvalidDataException(message, ex);
                     throw new IOException(message, ex);
                 }
@@ -786,11 +1250,11 @@ namespace YTDownload
                     if (baseName.Length > maxName - 6) baseName = baseName.Substring(0, maxName - 6).TrimEnd(' ', '.');
                     final = MoveToNumberedPath(converted, folder, baseName, ext, seq, token);
                 } else {
-                    string cleanTitle = SafeName(String.IsNullOrWhiteSpace(title) ? "video" : title);
+                    string cleanTitle = SafeName(String.IsNullOrWhiteSpace(job.Title) ? "video" : job.Title);
                     string tagSuffix = customTag.Length > 0 ? " - " + customTag : "";
-                    int maxTitleLen = Math.Max(16, maxName - prefix.Length - tagSuffix.Length);
+                    int maxTitleLen = Math.Max(16, maxName - job.Prefix.Length - tagSuffix.Length);
                     if (cleanTitle.Length > maxTitleLen) cleanTitle = cleanTitle.Substring(0, maxTitleLen).TrimEnd(' ', '.');
-                    string basename = prefix + cleanTitle + tagSuffix;
+                    string basename = job.Prefix + cleanTitle + tagSuffix;
                     if (basename.Length > maxName) basename = basename.Substring(0, maxName).TrimEnd(' ', '.');
                     final = MoveToUniquePath(converted, folder, basename, ext, token);
                 }
@@ -800,10 +1264,17 @@ namespace YTDownload
             finally
             {
                 if (!preserveSource) {
-                    try { Directory.Delete(scratch, true); }
-                    catch (Exception ex) { log(Loc.F("eng.temp_cleanup_err", scratch, ex.Message)); }
+                    try { Directory.Delete(job.ScratchDir, true); }
+                    catch (Exception ex) { log(Loc.F("eng.temp_cleanup_err", job.ScratchDir, ex.Message)); }
                 }
             }
+        }
+
+        string DownloadVideo(DownloadRequest request, string url, string folder, string prefix,
+            string knownTitle, string knownId, SequenceCounter seq, Action<string, int> reportProgress, CancellationToken token)
+        {
+            RawVideoJob raw = FetchRawVideoToScratch(request, url, folder, prefix, knownTitle, knownId, "1", "", reportProgress, token);
+            return FinalizeRawVideo(request, raw, folder, seq, reportProgress, token);
         }
 
         string TryParseJsonString(string raw)
@@ -857,6 +1328,12 @@ namespace YTDownload
 
         public static List<string> ConversionArguments(string source, string destination, ExportFormat format, bool noAudio, bool forResolve, MediaInfo media)
         {
+            return ConversionArguments(source, destination, format, noAudio, forResolve, CompressionMode.None, GpuEncoderKind.None, media);
+        }
+
+        public static List<string> ConversionArguments(string source, string destination, ExportFormat format, bool noAudio, bool forResolve,
+            CompressionMode compression, GpuEncoderKind gpu, MediaInfo media)
+        {
             var args = new List<string> { "-hide_banner", "-nostdin", "-y", "-i", source, "-map_metadata", "-1", "-map_chapters", "-1" };
             if (IsAudio(format)) {
                 if (!media.Audio) throw new InvalidDataException(Loc.T("err.no_audio_track"));
@@ -874,6 +1351,51 @@ namespace YTDownload
                     default:
                         args.AddRange(new[] { "-c:a", "pcm_s24le", "-rf64", "auto" });
                         break;
+                }
+            } else if (compression != CompressionMode.None) {
+                if (!media.Video) throw new InvalidDataException(Loc.T("err.no_video_track"));
+                args.AddRange(new[] { "-map", "0:v:0" });
+                bool keepAudio = KeepsVideoAudio(format, noAudio) && media.Audio;
+
+                if (format == ExportFormat.WebmVp9) {
+                    string vfWebm = BuildCompressedVideoFilter(media, "yuv420p", compression);
+                    if (media.Hdr) args.AddRange(new[] { "-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709" });
+                    string outFps = compression == CompressionMode.AiVision720p ? "5"
+                        : (compression == CompressionMode.AiVision480p ? "4" : media.Fps);
+                    int vp9Crf = compression == CompressionMode.Light ? 30
+                        : compression == CompressionMode.Balanced ? 35
+                        : compression == CompressionMode.Strong ? 39 : 43;
+                    args.AddRange(new[] { "-vf", vfWebm, "-r", outFps, "-fps_mode", "cfr", "-pix_fmt", "yuv420p",
+                        "-c:v", "libvpx-vp9", "-crf", vp9Crf.ToString(CultureInfo.InvariantCulture), "-b:v", "0",
+                        "-row-mt", "1", "-deadline", "good", "-cpu-used", "4" });
+                    if (keepAudio)
+                        args.AddRange(new[] { "-map", "0:a:0", "-c:a", "libopus", "-b:a", SizeEstimator.IsAiVision(compression) ? "48k" : "96k", "-ar", "48000", "-ac", SizeEstimator.IsAiVision(compression) ? "1" : "2" });
+                    else args.Add("-an");
+                } else {
+                    string vf = BuildCompressedVideoFilter(media, "yuv420p", compression);
+                    if (media.Hdr) args.AddRange(new[] { "-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709" });
+                    args.AddRange(new[] { "-vf", vf });
+
+                    if (compression == CompressionMode.AiVision720p) {
+                        args.AddRange(new[] { "-r", "5", "-fps_mode", "cfr" });
+                    } else if (compression == CompressionMode.AiVision480p) {
+                        args.AddRange(new[] { "-r", "4", "-fps_mode", "cfr" });
+                    } else if (forResolve) {
+                        args.AddRange(new[] { "-r", media.Fps, "-fps_mode", "cfr" });
+                    }
+                    args.AddRange(new[] { "-pix_fmt", "yuv420p" });
+
+                    bool useHevc = format == ExportFormat.Mp4Hevc || format == ExportFormat.MkvCopy;
+                    AppendCompressedVideoCodec(args, useHevc, format != ExportFormat.MkvCopy, compression, gpu, media, keepAudio);
+
+                    if (keepAudio) {
+                        if (SizeEstimator.IsAiVision(compression)) {
+                            args.AddRange(new[] { "-map", "0:a:0", "-c:a", "aac", "-b:a", "48k", "-ar", "24000", "-ac", "1" });
+                        } else {
+                            string audBr = (compression == CompressionMode.Light || compression == CompressionMode.Balanced) ? "128k" : "96k";
+                            args.AddRange(new[] { "-map", "0:a:0", "-c:a", "aac", "-b:a", audBr, "-ar", "48000", "-ac", "2" });
+                        }
+                    } else args.Add("-an");
                 }
             } else {
                 if (!media.Video) throw new InvalidDataException(Loc.T("err.no_video_track"));
@@ -945,6 +1467,105 @@ namespace YTDownload
             return args;
         }
 
+        static void AppendCompressedVideoCodec(List<string> args, bool useHevc, bool mp4MovContainer,
+            CompressionMode compression, GpuEncoderKind gpu, MediaInfo media, bool keepAudio)
+        {
+            int targetMb = SizeEstimator.TargetMbFor(compression);
+            int cq;
+            if (useHevc) {
+                switch (compression) {
+                    case CompressionMode.Light: cq = 26; break;
+                    case CompressionMode.Balanced: cq = 30; break;
+                    case CompressionMode.Strong: cq = 34; break;
+                    case CompressionMode.Maximum: cq = 38; break;
+                    case CompressionMode.AiVision720p: cq = 35; break;
+                    case CompressionMode.AiVision480p: cq = 36; break;
+                    default: cq = 25; break;
+                }
+            } else {
+                switch (compression) {
+                    case CompressionMode.Light: cq = 23; break;
+                    case CompressionMode.Balanced: cq = 27; break;
+                    case CompressionMode.Strong: cq = 31; break;
+                    case CompressionMode.Maximum: cq = 35; break;
+                    case CompressionMode.AiVision720p: cq = 33; break;
+                    case CompressionMode.AiVision480p: cq = 34; break;
+                    default: cq = 23; break;
+                }
+            }
+
+            string cqStr = cq.ToString(CultureInfo.InvariantCulture);
+            int targetKbps = 0;
+            if (targetMb > 0) {
+                double dur = Math.Max(1.0, media.Duration > 0 ? media.Duration : 60.0);
+                int audKbps = keepAudio ? 96 : 0;
+                targetKbps = Math.Max(65, (int)Math.Floor((targetMb * 8192.0 * 0.94) / dur) - audKbps);
+            }
+
+            if (gpu == GpuEncoderKind.NvidiaNvenc) {
+                args.AddRange(new[] { "-c:v", useHevc ? "hevc_nvenc" : "h264_nvenc", "-preset", "p5", "-rc", "vbr", "-cq", cqStr });
+                if (targetKbps > 0) {
+                    string tStr = targetKbps.ToString(CultureInfo.InvariantCulture) + "k";
+                    string maxStr = ((int)Math.Round(targetKbps * 1.12)).ToString(CultureInfo.InvariantCulture) + "k";
+                    string bufStr = (targetKbps * 2).ToString(CultureInfo.InvariantCulture) + "k";
+                    args.AddRange(new[] { "-b:v", tStr, "-maxrate", maxStr, "-bufsize", bufStr });
+                } else {
+                    args.AddRange(new[] { "-b:v", "0" });
+                }
+            } else if (gpu == GpuEncoderKind.AmdAmf) {
+                args.AddRange(new[] { "-c:v", useHevc ? "hevc_amf" : "h264_amf" });
+                if (targetKbps > 0) {
+                    string tStr = targetKbps.ToString(CultureInfo.InvariantCulture) + "k";
+                    args.AddRange(new[] { "-rc", "vbr_peak", "-b:v", tStr, "-maxrate", tStr });
+                } else {
+                    args.AddRange(new[] { "-rc", "cqp", "-qp_i", cqStr, "-qp_p", cqStr });
+                }
+            } else if (gpu == GpuEncoderKind.IntelQsv) {
+                args.AddRange(new[] { "-c:v", useHevc ? "hevc_qsv" : "h264_qsv" });
+                if (targetKbps > 0) {
+                    string tStr = targetKbps.ToString(CultureInfo.InvariantCulture) + "k";
+                    args.AddRange(new[] { "-b:v", tStr, "-maxrate", tStr });
+                } else {
+                    args.AddRange(new[] { "-global_quality", cqStr });
+                }
+            } else {
+                if (useHevc) {
+                    args.AddRange(new[] { "-c:v", "libx265", "-preset", "fast", "-crf", cqStr, "-x265-params", "log-level=error" });
+                } else {
+                    args.AddRange(new[] { "-c:v", "libx264", "-preset", "fast", "-crf", cqStr, "-profile:v", "high" });
+                }
+                if (targetKbps > 0) {
+                    string maxStr = targetKbps.ToString(CultureInfo.InvariantCulture) + "k";
+                    string bufStr = (targetKbps * 2).ToString(CultureInfo.InvariantCulture) + "k";
+                    args.AddRange(new[] { "-maxrate", maxStr, "-bufsize", bufStr });
+                }
+            }
+
+            if (SizeEstimator.IsAiVision(compression)) {
+                args.AddRange(new[] { "-g", "100" });
+            }
+            if (mp4MovContainer) {
+                args.AddRange(new[] { "-tag:v", useHevc ? "hvc1" : "avc1", "-movflags", "+faststart" });
+            }
+        }
+
+        static string BuildCompressedVideoFilter(MediaInfo media, string pixel, CompressionMode compression)
+        {
+            string scalePart;
+            if (compression == CompressionMode.AiVision720p) {
+                scalePart = "fps=5,scale='if(gt(iw,ih),-2,min(720,trunc(iw/2)*2))':'if(gt(iw,ih),min(720,trunc(ih/2)*2),-2)',setsar=1";
+            } else if (compression == CompressionMode.AiVision480p) {
+                scalePart = "fps=4,scale='if(gt(iw,ih),-2,min(480,trunc(iw/2)*2))':'if(gt(iw,ih),min(480,trunc(ih/2)*2),-2)',setsar=1";
+            } else {
+                scalePart = "scale=trunc(iw/2)*2:trunc(ih/2)*2,setsar=1";
+            }
+            if (media.Hdr) {
+                scalePart = "zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709," +
+                    "tonemap=tonemap=mobius:desat=0,zscale=t=bt709:m=bt709:r=limited," + scalePart;
+            }
+            return scalePart + ",format=" + pixel;
+        }
+
         static string BuildVideoFilter(MediaInfo media, string pixel, bool padDnxhr)
         {
             string filter = "scale=trunc(iw/2)*2:trunc(ih/2)*2,setsar=1";
@@ -960,19 +1581,38 @@ namespace YTDownload
         public void Convert(string source, string destination, ExportFormat format, bool noAudio, bool forResolve, MediaInfo media, CancellationToken token,
             Action<string, int> reportProgress = null)
         {
+            Convert(source, destination, format, noAudio, forResolve, CompressionMode.None, media, token, reportProgress);
+        }
+
+        public void Convert(string source, string destination, ExportFormat format, bool noAudio, bool forResolve, CompressionMode compression,
+            MediaInfo media, CancellationToken token, Action<string, int> reportProgress = null)
+        {
             reportProgress = reportProgress ?? progress;
-            if (media.Hdr && !IsAudio(format) && format != ExportFormat.MkvCopy) log(Loc.T("eng.hdr_sdr"));
+            if (media.Hdr && !IsAudio(format) && (compression != CompressionMode.None || format != ExportFormat.MkvCopy)) log(Loc.T("eng.hdr_sdr"));
             if (!IsAudio(format) && !noAudio && !media.Audio) log(Loc.T("eng.no_source_audio"));
             reportProgress(IsAudio(format) ? Loc.T("eng.converting_audio") : Loc.T("eng.converting_video"), -1);
-            Runner.Run(Path.Combine(tools, "ffmpeg.exe"), ConversionArguments(source, destination, format, noAudio, forResolve, media),
-                delegate(string line) {
-                    if (!line.StartsWith("out_time_us=", StringComparison.Ordinal)) return;
-                    double micros;
-                    if (media.Duration > 0 && Double.TryParse(line.Substring(12), NumberStyles.Float, CultureInfo.InvariantCulture, out micros)) {
-                        int percent = Math.Min(99, Math.Max(0, (int)(micros / 1000000 / media.Duration * 100)));
-                        reportProgress(Loc.F(IsAudio(format) ? "eng.converting_audio_pct" : "eng.converting_video_pct", percent), percent);
-                    }
-                }, log, token);
+
+            GpuEncoderKind gpu = (compression != CompressionMode.None && !IsAudio(format)) ? ProbeBestGpuEncoder(tools) : GpuEncoderKind.None;
+            Action<string> onProgressLine = delegate(string line) {
+                if (!line.StartsWith("out_time_us=", StringComparison.Ordinal)) return;
+                double micros;
+                if (media.Duration > 0 && Double.TryParse(line.Substring(12), NumberStyles.Float, CultureInfo.InvariantCulture, out micros)) {
+                    int percent = Math.Min(99, Math.Max(0, (int)(micros / 1000000 / media.Duration * 100)));
+                    reportProgress(Loc.F(IsAudio(format) ? "eng.converting_audio_pct" : "eng.converting_video_pct", percent), percent);
+                }
+            };
+
+            string ffmpegExe = Path.Combine(tools, "ffmpeg.exe");
+            try {
+                Runner.Run(ffmpegExe, ConversionArguments(source, destination, format, noAudio, forResolve, compression, gpu, media),
+                    onProgressLine, log, token);
+            } catch (ToolExitException) {
+                if (gpu == GpuEncoderKind.None) throw;
+                log(Loc.T("eng.gpu_fallback"));
+                try { if (File.Exists(destination)) File.Delete(destination); } catch { }
+                Runner.Run(ffmpegExe, ConversionArguments(source, destination, format, noAudio, forResolve, compression, GpuEncoderKind.None, media),
+                    onProgressLine, log, token);
+            }
         }
 
         public void Verify(string path, ExportFormat format, bool noAudio, MediaInfo source, CancellationToken token)
@@ -1014,7 +1654,7 @@ namespace YTDownload
                 req.AllowAutoRedirect = false;
                 req.Timeout = 4500;
                 req.ReadWriteTimeout = 4500;
-                req.UserAgent = "YTDownload/2.2";
+                req.UserAgent = "YTDownload/3.0";
                 HttpWebResponse resp = null;
                 try { resp = (HttpWebResponse)req.GetResponse(); }
                 catch (WebException wex) { resp = wex.Response as HttpWebResponse; }

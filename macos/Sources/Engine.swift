@@ -45,6 +45,149 @@ enum ExportFormat: Int, CaseIterable {
     }
 }
 
+enum CompressionMode: Int, CaseIterable {
+    case none = 0
+    case light = 1
+    case balanced = 2
+    case strong = 3
+    case maximum = 4
+    case target50MB = 5
+    case target25MB = 6
+    case target10MB = 7
+    case aiVision720p = 8
+    case aiVision480p = 9
+
+    static let presetOrder: [CompressionMode] = [
+        .light, .balanced, .strong, .maximum,
+        .target50MB, .target25MB, .target10MB,
+        .aiVision720p, .aiVision480p
+    ]
+
+    var localizedTitle: String {
+        switch self {
+        case .light: return Loc.t("cmp.light")
+        case .balanced: return Loc.t("cmp.balanced")
+        case .strong: return Loc.t("cmp.strong")
+        case .maximum: return Loc.t("cmp.max")
+        case .target50MB: return Loc.t("cmp.mb50")
+        case .target25MB: return Loc.t("cmp.mb25")
+        case .target10MB: return Loc.t("cmp.mb10")
+        case .aiVision720p: return Loc.t("cmp.ai720")
+        case .aiVision480p: return Loc.t("cmp.ai480")
+        case .none: return Loc.t("cmp.balanced")
+        }
+    }
+}
+
+enum ChannelTabScope: Int, CaseIterable {
+    case videosOnly = 0
+    case shortsOnly = 1
+    case streamsOnly = 2
+    case all = 3
+}
+
+enum GpuEncoderKind: Int {
+    case none = 0
+    case appleVideoToolbox = 1
+}
+
+enum SizeEstimator {
+    static func isAiVision(_ mode: CompressionMode) -> Bool {
+        return mode == .aiVision720p || mode == .aiVision480p
+    }
+
+    static func targetMbFor(_ mode: CompressionMode) -> Int {
+        switch mode {
+        case .target50MB: return 50
+        case .target25MB: return 25
+        case .target10MB: return 10
+        default: return 0
+        }
+    }
+
+    static func estimateSingleVideoBytes(
+        durationSeconds: Int, width: Int, height: Int, heightCap: Int,
+        format: ExportFormat, noAudio: Bool, compression: CompressionMode
+    ) -> Int64 {
+        if durationSeconds <= 0 { return 0 }
+        let dur = Double(durationSeconds)
+
+        if format.isAudio {
+            let audioKbps: Double
+            switch format {
+            case .wav: audioKbps = 2304
+            case .flac: audioKbps = 920
+            default: audioKbps = 320
+            }
+            return Int64((dur * audioKbps * 1000.0) / 8.0)
+        }
+
+        var effShortSide = (width > 0 && height > 0) ? min(width, height) : (heightCap > 0 ? heightCap : 1080)
+        if heightCap > 0 && effShortSide > heightCap { effShortSide = heightCap }
+        if compression == .aiVision720p && effShortSide > 720 { effShortSide = 720 }
+        if compression == .aiVision480p && effShortSide > 480 { effShortSide = 480 }
+
+        var origVideoKbps: Double
+        if effShortSide >= 2000 { origVideoKbps = 15500 }
+        else if effShortSide >= 1350 { origVideoKbps = 7500 }
+        else if effShortSide >= 950 { origVideoKbps = 3400 }
+        else if effShortSide >= 650 { origVideoKbps = 1750 }
+        else if effShortSide >= 420 { origVideoKbps = 920 }
+        else { origVideoKbps = 520 }
+
+        if compression == .none {
+            if format == .movProRes || format == .movDnxhr {
+                origVideoKbps = effShortSide >= 2000 ? 480000 : (effShortSide >= 950 ? 145000 : 68000)
+            } else if format == .mp4Hevc {
+                origVideoKbps *= 0.72
+            }
+            let audKbps: Double = noAudio ? 0 : (format.isMov ? 2304 : (format == .mkvCopy || format == .webmVp9 ? 140 : 256))
+            return Int64((dur * (origVideoKbps + audKbps) * 1000.0) / 8.0)
+        }
+
+        let targetMb = targetMbFor(compression)
+        let uncompBytes = Int64((dur * (origVideoKbps + (noAudio ? 0 : 128)) * 1000.0) / 8.0)
+        if targetMb > 0 {
+            let ceilBytes = Int64(targetMb) * 1024 * 1024
+            return min(ceilBytes, Int64(Double(uncompBytes) * 0.78))
+        }
+
+        if compression == .aiVision720p {
+            let ai720Kbps: Double = 215 + (noAudio ? 0 : 48)
+            return max(48 * 1024, Int64((dur * ai720Kbps * 1000.0) / 8.0))
+        }
+        if compression == .aiVision480p {
+            let ai480Kbps: Double = 105 + (noAudio ? 0 : 48)
+            return max(32 * 1024, Int64((dur * ai480Kbps * 1000.0) / 8.0))
+        }
+
+        let ratio: Double
+        switch compression {
+        case .light: ratio = 0.65
+        case .balanced: ratio = 0.40
+        case .strong: ratio = 0.26
+        case .maximum: ratio = 0.17
+        default: ratio = 0.40
+        }
+        let videoKbps = origVideoKbps * ratio
+        let cmpAudKbps: Double = noAudio ? 0 : (compression == .light || compression == .balanced ? 128 : 96)
+        return max(48 * 1024, Int64((dur * (videoKbps + cmpAudKbps) * 1000.0) / 8.0))
+    }
+
+    static func formatBytes(_ bytes: Int64) -> String {
+        if bytes <= 0 { return "" }
+        let mb = Double(bytes) / (1024.0 * 1024.0)
+        if mb < 1.0 {
+            let kb = max(1, Int((Double(bytes) / 1024.0).rounded()))
+            return "~\(kb) KB"
+        }
+        if mb < 100.0 { return String(format: "~%.1f MB", mb) }
+        if mb < 1024.0 { return "~\(Int(mb.rounded())) MB" }
+        let gb = mb / 1024.0
+        return gb < 10.0 ? String(format: "~%.2f GB", gb) : String(format: "~%.1f GB", gb)
+    }
+}
+
 struct UrlExtractionResult {
     var urls: [String] = []
     var duplicatesSkipped: Int = 0
@@ -106,6 +249,56 @@ enum URLParser {
         guard let host = url.host, isYouTubeHost(host) else { return false }
         if !queryParam(url, name: "list").isEmpty { return false }
         return !extractYouTubeVideoId(url).isEmpty
+    }
+
+    static func isYouTubeChannelUrl(_ url: URL) -> Bool {
+        guard let host = url.host, isYouTubeHost(host) else { return false }
+        if host.lowercased() == "youtu.be" { return false }
+        if !queryParam(url, name: "list").isEmpty || !extractYouTubeVideoId(url).isEmpty { return false }
+        let trimmed = url.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        if trimmed.isEmpty { return false }
+        let parts = trimmed.split(separator: "/").map(String.init)
+        let first = parts[0].lowercased()
+        if first.hasPrefix("@") { return true }
+        if ["channel", "c", "user"].contains(first) && parts.count >= 2 { return true }
+        let reserved: Set<String> = ["watch", "playlist", "shorts", "live", "embed", "v", "feed", "results", "gaming", "premium", "hashtag"]
+        if !reserved.contains(first) { return true }
+        return false
+    }
+
+    static func applyChannelTabScope(_ url: URL, scope: ChannelTabScope) -> String {
+        if !isYouTubeChannelUrl(url) { return url.absoluteString }
+        let trimmed = url.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        let parts = trimmed.split(separator: "/").map(String.init)
+        if parts.isEmpty { return url.absoluteString }
+
+        let tabs: Set<String> = ["videos", "shorts", "streams", "live", "featured", "playlists", "community", "releases", "podcasts", "about"]
+        var baseCount = parts.count
+        let lastLower = parts[parts.count - 1].lowercased()
+        if parts.count >= 2 && parts[0].hasPrefix("@") && tabs.contains(lastLower) {
+            baseCount = 1
+        } else if parts.count >= 3 && ["channel", "c", "user"].contains(parts[0].lowercased()) && tabs.contains(lastLower) {
+            baseCount = 2
+        } else if parts.count >= 2 && tabs.contains(lastLower) {
+            baseCount = parts.count - 1
+        }
+
+        // Preserve explicit /shorts or /streams URLs pasted directly by the user
+        if lastLower == "shorts" || lastLower == "streams" || lastLower == "live" {
+            return url.absoluteString
+        }
+
+        let basePath = "/" + parts.prefix(baseCount).joined(separator: "/")
+        let suffix: String
+        switch scope {
+        case .videosOnly: suffix = "/videos"
+        case .shortsOnly: suffix = "/shorts"
+        case .streamsOnly: suffix = "/streams"
+        case .all: suffix = ""
+        }
+        let scheme = url.scheme ?? "https"
+        let host = url.host ?? "www.youtube.com"
+        return "\(scheme)://\(host)\(basePath)\(suffix)"
     }
 
     static func validateUrl(_ raw: String) throws -> String {
@@ -300,6 +493,19 @@ enum URLParser {
     }
 }
 
+struct CachedPlaylistEntry {
+    let id: String
+    let url: String
+    let title: String
+    let durationSeconds: Int
+    let isUnavailablePlaceholder: Bool
+}
+
+struct CachedCollectionInfo {
+    let title: String
+    let entries: [CachedPlaylistEntry]
+}
+
 struct VideoStreamRes {
     let width: Int
     let height: Int
@@ -313,26 +519,47 @@ struct VideoStreamRes {
 
 final class LinkPreviewItem {
     let url: String
+    let scopedUrl: String
     var title: String
     var subtitle: String
     var thumbnail: NSImage?
     var durationSeconds: Int = 0
     var playlistCount: Int = 0
     var streams: [VideoStreamRes] = []
+    var scannedEntries: [CachedPlaylistEntry] = []
     let isPlaylist: Bool
+    let isChannel: Bool
+    var scanning: Bool = false
+    var tabEmpty: Bool = false
     var loaded: Bool = false
     private let lock = NSLock()
 
-    init(url: String, title: String, subtitle: String, isPlaylist: Bool) {
+    init(url: String, scopedUrl: String, title: String, subtitle: String, isPlaylist: Bool, isChannel: Bool) {
         self.url = url
+        self.scopedUrl = scopedUrl
         self.title = title
         self.subtitle = subtitle
         self.isPlaylist = isPlaylist
+        self.isChannel = isChannel
     }
 
     func setStreams(_ list: [VideoStreamRes]) {
         lock.lock()
         streams = list
+        lock.unlock()
+    }
+
+    func setEntries(_ list: [CachedPlaylistEntry]) {
+        lock.lock()
+        scannedEntries = list
+        playlistCount = list.count
+        lock.unlock()
+    }
+
+    func appendEntry(_ entry: CachedPlaylistEntry) {
+        lock.lock()
+        scannedEntries.append(entry)
+        playlistCount = scannedEntries.count
         lock.unlock()
     }
 
@@ -345,62 +572,130 @@ final class LinkPreviewItem {
         return String(format: "%d:%02d", m, s)
     }
 
-    func effectiveQualityLabel(heightCap: Int, audioMode: Bool) -> String {
-        if isPlaylist {
-            return playlistCount > 0 ? Loc.f("preview.videos_count", playlistCount) : ""
-        }
+    private func chooseStream(heightCap: Int) -> VideoStreamRes? {
         lock.lock()
         let copy = streams
         lock.unlock()
-        if copy.isEmpty {
-            return audioMode ? Loc.t("preview.audio_tag") : ""
-        }
+        if copy.isEmpty { return nil }
         let sortedAll = copy.sorted {
             if $0.effectiveRes != $1.effectiveRes { return $0.effectiveRes > $1.effectiveRes }
             let m0 = max($0.width, $0.height), m1 = max($1.width, $1.height)
             if m0 != m1 { return m0 > m1 }
             return $0.fps > $1.fps
         }
-        let chosen: VideoStreamRes
-        if heightCap <= 0 {
-            chosen = sortedAll[0]
-        } else {
-            let matching = sortedAll.filter { $0.effectiveRes <= heightCap }
-            chosen = matching.first ?? sortedAll.last!
+        if heightCap <= 0 { return sortedAll[0] }
+        let matching = sortedAll.filter { $0.effectiveRes <= heightCap }
+        return matching.first ?? sortedAll.last
+    }
+
+    func effectiveQualityLabel(heightCap: Int, audioMode: Bool, compression: CompressionMode = .none) -> String {
+        if isPlaylist {
+            if scanning && playlistCount > 0 { return Loc.f("preview.scanning_count", playlistCount) }
+            if tabEmpty && loaded && playlistCount == 0 { return Loc.t("preview.empty_tab") }
+            return playlistCount > 0 ? Loc.videoCountLabel(playlistCount) : ""
+        }
+        var effCap = heightCap
+        if !audioMode {
+            if compression == .aiVision480p { effCap = effCap > 0 ? min(effCap, 480) : 480 }
+            else if compression == .aiVision720p { effCap = effCap > 0 ? min(effCap, 720) : 720 }
+        }
+        guard let chosen = chooseStream(heightCap: effCap) else {
+            return audioMode ? Loc.t("preview.audio_tag") : ""
+        }
+        if !audioMode && SizeEstimator.isAiVision(compression) && chosen.width > 0 && chosen.height > 0 {
+            let targetShort = compression == .aiVision480p ? 480 : 720
+            let curShort = min(chosen.width, chosen.height)
+            if curShort > targetShort {
+                let scale = Double(targetShort) / Double(curShort)
+                let sw = (Int((Double(chosen.width) * scale).rounded()) / 2) * 2
+                let sh = (Int((Double(chosen.height) * scale).rounded()) / 2) * 2
+                return "\(sw)×\(sh)"
+            }
         }
         if chosen.width > 0 && chosen.height > 0 {
             return "\(chosen.width)×\(chosen.height)"
         }
         return chosen.label
     }
+
+    func estimateBytes(heightCap: Int, format: ExportFormat, noAudio: Bool, compression: CompressionMode) -> Int64 {
+        if isPlaylist {
+            lock.lock()
+            let entries = scannedEntries
+            let count = playlistCount
+            lock.unlock()
+            if !entries.isEmpty {
+                var knownSum = 0
+                var knownCount = 0
+                for e in entries where e.durationSeconds > 0 {
+                    knownSum += e.durationSeconds
+                    knownCount += 1
+                }
+                let fallbackDur = knownCount > 0 ? max(30, knownSum / knownCount) : 240
+                var total: Int64 = 0
+                for e in entries where !e.isUnavailablePlaceholder {
+                    let d = e.durationSeconds > 0 ? e.durationSeconds : fallbackDur
+                    total += SizeEstimator.estimateSingleVideoBytes(
+                        durationSeconds: d, width: 0, height: 0, heightCap: heightCap,
+                        format: format, noAudio: noAudio, compression: compression
+                    )
+                }
+                return total
+            }
+            if count > 0 {
+                return Int64(count) * SizeEstimator.estimateSingleVideoBytes(
+                    durationSeconds: 240, width: 0, height: 0, heightCap: heightCap,
+                    format: format, noAudio: noAudio, compression: compression
+                )
+            }
+            return 0
+        }
+        if durationSeconds <= 0 { return 0 }
+        let chosen = chooseStream(heightCap: heightCap)
+        return SizeEstimator.estimateSingleVideoBytes(
+            durationSeconds: durationSeconds, width: chosen?.width ?? 0, height: chosen?.height ?? 0,
+            heightCap: heightCap, format: format, noAudio: noAudio, compression: compression
+        )
+    }
 }
 
 enum PreviewService {
     private static var cache: [String: LinkPreviewItem] = [:]
+    private static var completedCollections: [String: CachedCollectionInfo] = [:]
     private static let cacheLock = NSLock()
     private static let lengthRegex = try! NSRegularExpression(pattern: "\"lengthSeconds\"\\s*:\\s*\"(\\d+)\"", options: [])
+    private static let ogTitleRegex = try! NSRegularExpression(pattern: "<meta\\s+property=\"og:title\"\\s+content=\"([^\"]+)\"", options: [.caseInsensitive])
+    private static let ogImageRegex = try! NSRegularExpression(pattern: "<meta\\s+property=\"og:image\"\\s+content=\"([^\"]+)\"", options: [.caseInsensitive])
 
-    static func placeholder(for urlStr: String) -> LinkPreviewItem {
-        let key = urlStr.lowercased()
+    static func tryGetCompletedCollection(_ scopedUrl: String) -> CachedCollectionInfo? {
+        cacheLock.lock()
+        defer { cacheLock.unlock() }
+        return completedCollections[scopedUrl.lowercased()]
+    }
+
+    static func placeholder(for urlStr: String, channelScope: ChannelTabScope = .videosOnly) -> LinkPreviewItem {
+        let u = URL(string: urlStr)
+        let isCh = u.map { URLParser.isYouTubeChannelUrl($0) } ?? false
+        let scoped = (isCh && u != nil) ? URLParser.applyChannelTabScope(u!, scope: channelScope) : urlStr
+        let key = scoped.lowercased()
+
         cacheLock.lock()
         defer { cacheLock.unlock() }
         if let existing = cache[key] { return existing }
 
-        let u = URL(string: urlStr)
-        let isPl = u.map { URLParser.isPlaylistUrl($0) } ?? false
+        let isPl = isCh || (u.map { URLParser.isPlaylistUrl($0) } ?? false)
         let vid = u.map { URLParser.extractYouTubeVideoId($0) } ?? ""
         var host = u?.host?.lowercased() ?? "link"
         if host.hasPrefix("www.") { host = String(host.dropFirst(4)) }
         let fallback = !vid.isEmpty ? vid : (u?.lastPathComponent.isEmpty == false ? u!.lastPathComponent : host)
-        let item = LinkPreviewItem(url: urlStr, title: fallback, subtitle: host, isPlaylist: isPl)
+        let item = LinkPreviewItem(url: urlStr, scopedUrl: scoped, title: fallback, subtitle: host, isPlaylist: isPl, isChannel: isCh)
         cache[key] = item
         return item
     }
 
-    static func fetchBatch(_ urls: [String], onUpdate: @escaping () -> Void) {
-        for urlStr in urls.prefix(16) {
-            let item = placeholder(for: urlStr)
-            if item.loaded { continue }
+    static func fetchBatch(_ items: [LinkPreviewItem], onUpdate: @escaping () -> Void) {
+        for item in items.prefix(16) {
+            if item.loaded || item.scanning { continue }
             DispatchQueue.global(qos: .userInitiated).async {
                 populateNetwork(item, onPartial: onUpdate)
                 DispatchQueue.main.async { onUpdate() }
@@ -413,6 +708,28 @@ enum PreviewService {
         var thumbUrl: String? = nil
         var oembedUrl: String? = nil
         var ytVid = ""
+
+        if item.isChannel {
+            if let htmlData = downloadData(item.url, timeout: 4.5, maxBytes: 420 * 1024),
+               let html = String(data: htmlData, encoding: .utf8) {
+                let ns = html as NSString
+                if let m = ogTitleRegex.firstMatch(in: html, options: [], range: NSRange(location: 0, length: ns.length)) {
+                    let t = decodeHtmlEntities(ns.substring(with: m.range(at: 1)))
+                    if !t.isEmpty { item.title = t }
+                }
+                if let m = ogImageRegex.firstMatch(in: html, options: [], range: NSRange(location: 0, length: ns.length)) {
+                    thumbUrl = decodeHtmlEntities(ns.substring(with: m.range(at: 1)))
+                }
+            }
+            if let th = thumbUrl, let imgData = downloadData(th, timeout: 4.0, maxBytes: 512 * 1024),
+               let srcImg = NSImage(data: imgData) {
+                item.thumbnail = cropThumbnail16x9(srcImg, targetW: 176, targetH: 100)
+                DispatchQueue.main.async { onPartial() }
+            }
+            scanCollectionEntries(item, onPartial: onPartial)
+            item.loaded = true
+            return
+        }
 
         if URLParser.isYouTubeHost(host) {
             ytVid = URLParser.extractYouTubeVideoId(u)
@@ -443,7 +760,13 @@ enum PreviewService {
             DispatchQueue.main.async { onPartial() }
         }
 
-        if !ytVid.isEmpty && !item.isPlaylist {
+        if item.isPlaylist {
+            scanCollectionEntries(item, onPartial: onPartial)
+            item.loaded = true
+            return
+        }
+
+        if !ytVid.isEmpty {
             if let htmlData = downloadData("https://www.youtube.com/watch?v=\(ytVid)&hl=en", timeout: 6.0, maxBytes: 1850 * 1024),
                let html = String(data: htmlData, encoding: .utf8) {
                 parseYouTubeWatchHtml(item, html: html)
@@ -451,10 +774,89 @@ enum PreviewService {
             if item.streams.isEmpty || item.durationSeconds <= 0 {
                 populateFallbackViaYtDlp(item)
             }
-        } else if !item.isPlaylist && item.durationSeconds <= 0 {
+        } else if item.durationSeconds <= 0 {
             populateFallbackViaYtDlp(item)
         }
         item.loaded = true
+    }
+
+    private static func scanCollectionEntries(_ item: LinkPreviewItem, onPartial: @escaping () -> Void) {
+        guard let ytdlp = ToolPaths.findTool("yt-dlp") else { return }
+        item.scanning = true
+        defer { item.scanning = false }
+
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: ytdlp)
+        p.arguments = ["--ignore-config", "--no-warnings", "--yes-playlist", "--flat-playlist", "--lazy-playlist", "-j", "--", item.scopedUrl]
+        p.environment = ToolPaths.environmentWithToolPath()
+        let outPipe = Pipe()
+        let errPipe = Pipe()
+        p.standardOutput = outPipe
+        p.standardError = errPipe
+        guard (try? p.run()) != nil else { return }
+
+        var count = 0
+        var lastUiNotify = Date.distantPast
+        var collectionTitle = ""
+        let handle = outPipe.fileHandleForReading
+        var buffer = Data()
+
+        while true {
+            let chunk = handle.availableData
+            if chunk.isEmpty { break }
+            buffer.append(chunk)
+            while let nl = buffer.firstIndex(of: 0x0A) {
+                let lineData = buffer.subdata(in: 0..<nl)
+                buffer.removeSubrange(0...nl)
+                guard let obj = (try? JSONSerialization.jsonObject(with: lineData)) as? [String: Any] else { continue }
+                if let plTitle = obj["playlist_title"] as? String, !plTitle.isEmpty { collectionTitle = plTitle }
+                else if collectionTitle.isEmpty, let chName = obj["playlist_uploader"] as? String, !chName.isEmpty { collectionTitle = chName }
+
+                let liveStatus = (obj["live_status"] as? String) ?? ""
+                if (obj["is_live"] as? Bool) == true || liveStatus == "is_live" || liveStatus == "is_upcoming" { continue }
+
+                let id = (obj["id"] as? String) ?? ""
+                var entryUrl = (obj["webpage_url"] as? String) ?? (obj["url"] as? String) ?? ""
+                if !entryUrl.hasPrefix("http") && id.count == 11 {
+                    entryUrl = "https://www.youtube.com/watch?v=\(id)"
+                }
+                if entryUrl.isEmpty { continue }
+
+                let entryTitle = (obj["title"] as? String) ?? ""
+                let unavailable = entryTitle == "[Private video]" || entryTitle == "[Deleted video]"
+                var dur = (obj["duration"] as? Int) ?? Int((obj["duration"] as? Double) ?? 0)
+                if dur <= 0 && entryUrl.lowercased().contains("/shorts/") { dur = 35 }
+
+                item.appendEntry(CachedPlaylistEntry(id: id, url: entryUrl, title: entryTitle, durationSeconds: dur, isUnavailablePlaceholder: unavailable))
+                count += 1
+                if count >= 4000 { p.terminate(); break }
+
+                if Date().timeIntervalSince(lastUiNotify) >= 0.25 {
+                    lastUiNotify = Date()
+                    if !collectionTitle.isEmpty { item.title = collectionTitle }
+                    DispatchQueue.main.async { onPartial() }
+                }
+            }
+            if count >= 4000 { break }
+        }
+        p.waitUntilExit()
+
+        if !collectionTitle.isEmpty { item.title = collectionTitle }
+        if count == 0 {
+            item.tabEmpty = true
+        } else {
+            cacheLock.lock()
+            completedCollections[item.scopedUrl.lowercased()] = CachedCollectionInfo(title: item.title, entries: item.scannedEntries)
+            cacheLock.unlock()
+        }
+    }
+
+    private static func decodeHtmlEntities(_ s: String) -> String {
+        return s.replacingOccurrences(of: "&amp;", with: "&")
+            .replacingOccurrences(of: "&quot;", with: "\"")
+            .replacingOccurrences(of: "&#39;", with: "'")
+            .replacingOccurrences(of: "&lt;", with: "<")
+            .replacingOccurrences(of: "&gt;", with: ">")
     }
 
     private static func populateFallbackViaYtDlp(_ item: LinkPreviewItem) {
@@ -565,7 +967,7 @@ enum PreviewService {
     private static func downloadData(_ urlStr: String, timeout: TimeInterval, maxBytes: Int) -> Data? {
         guard let url = URL(string: urlStr) else { return nil }
         var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeout)
-        req.setValue("Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) YTDownload/2.4", forHTTPHeaderField: "User-Agent")
+        req.setValue("Mozilla/5.0 (Macintosh; Intel Mac OS X 15_0) YTDownload/3.0", forHTTPHeaderField: "User-Agent")
         let sem = DispatchSemaphore(value: 0)
         var out: Data? = nil
         let task = URLSession.shared.dataTask(with: req) { data, _, _ in
@@ -619,6 +1021,8 @@ struct DownloadRequest {
     var format: ExportFormat
     var noAudio: Bool
     var forResolve: Bool
+    var compression: CompressionMode
+    var channelScope: ChannelTabScope
     var customName: String
     var replaceTitle: Bool
 }
@@ -630,10 +1034,22 @@ struct DownloadResult {
     var lastFile: String? { files.last }
 }
 
+struct MediaProbe {
+    var hasVideo = false
+    var hasAudio = false
+    var videoCodec = ""
+    var audioCodec = ""
+    var width = 0
+    var height = 0
+    var fps = "30"
+    var duration: Double = 0
+    var isHdr = false
+}
+
 final class CancellationToken {
     private let lock = NSLock()
     private var cancelled = false
-    private var activeProcess: Process?
+    private var activeProcesses: [Process] = []
 
     var isCancelled: Bool {
         lock.lock()
@@ -642,19 +1058,27 @@ final class CancellationToken {
     }
 
     func register(_ p: Process?) {
+        guard let proc = p else { return }
         lock.lock()
-        activeProcess = p
+        activeProcesses.append(proc)
         let shouldKill = cancelled
         lock.unlock()
-        if shouldKill { p?.terminate() }
+        if shouldKill { proc.terminate() }
+    }
+
+    func unregister(_ p: Process?) {
+        guard let proc = p else { return }
+        lock.lock()
+        activeProcesses.removeAll { $0 === proc }
+        lock.unlock()
     }
 
     func cancel() {
         lock.lock()
         cancelled = true
-        let p = activeProcess
+        let list = activeProcesses
         lock.unlock()
-        p?.terminate()
+        for p in list { p.terminate() }
     }
 
     func throwIfCancelled() throws {
@@ -723,10 +1147,63 @@ final class DownloadEngine {
     private let log: (String) -> Void
     private let progress: (String, Int) -> Void
     private static var cachedZscaleSupport: Bool?
+    private static var cachedGpuKind: GpuEncoderKind?
+    private static let gpuProbeLock = NSLock()
 
     init(log: @escaping (String) -> Void, progress: @escaping (String, Int) -> Void) {
         self.log = log
         self.progress = progress
+    }
+
+    static func probeBestGpuEncoder() -> GpuEncoderKind {
+        gpuProbeLock.lock()
+        if let cached = cachedGpuKind {
+            gpuProbeLock.unlock()
+            return cached
+        }
+        gpuProbeLock.unlock()
+
+        var detected: GpuEncoderKind = .none
+        if let ffmpeg = ToolPaths.findTool("ffmpeg") {
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: ffmpeg)
+            p.arguments = [
+                "-hide_banner", "-nostdin", "-v", "error",
+                "-f", "lavfi", "-i", "color=c=black:s=128x128:d=0.05",
+                "-frames:v", "1", "-pix_fmt", "yuv420p",
+                "-c:v", "hevc_videotoolbox", "-q:v", "55",
+                "-f", "null", "-"
+            ]
+            p.standardOutput = Pipe()
+            p.standardError = Pipe()
+            if (try? p.run()) != nil {
+                let deadline = Date().addingTimeInterval(3.5)
+                while p.isRunning && Date() < deadline { Thread.sleep(forTimeInterval: 0.04) }
+                if p.isRunning { p.terminate() }
+                else if p.terminationStatus == 0 { detected = .appleVideoToolbox }
+            }
+        }
+        gpuProbeLock.lock()
+        cachedGpuKind = detected
+        gpuProbeLock.unlock()
+        return detected
+    }
+
+    static func gpuDisplayLabel(_ kind: GpuEncoderKind) -> String {
+        switch kind {
+        case .appleVideoToolbox: return "GPU: Apple VideoToolbox"
+        case .none: return "CPU: FFmpeg x265"
+        }
+    }
+
+    static func effectiveDownloadHeight(requestedHeight: Int, compression: CompressionMode) -> Int {
+        if compression == .aiVision480p {
+            return requestedHeight > 0 ? min(requestedHeight, 480) : 480
+        }
+        if compression == .aiVision720p {
+            return requestedHeight > 0 ? min(requestedHeight, 720) : 720
+        }
+        return requestedHeight
     }
 
     static func keepsVideoAudio(_ format: ExportFormat, noAudio: Bool) -> Bool {
@@ -784,7 +1261,7 @@ final class DownloadEngine {
         if let url = URL(string: "https://github.com/yt-dlp/yt-dlp/releases/latest") {
             var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 4.5)
             req.httpMethod = "HEAD"
-            req.setValue("YTDownload/2.4", forHTTPHeaderField: "User-Agent")
+            req.setValue("YTDownload/3.0", forHTTPHeaderField: "User-Agent")
             let session = URLSession(configuration: .ephemeral, delegate: NoRedirectDelegate(), delegateQueue: nil)
             let sem = DispatchSemaphore(value: 0)
             session.dataTask(with: req) { _, resp, _ in
@@ -808,7 +1285,7 @@ final class DownloadEngine {
         progress(Loc.t("eng.updating"), -1)
         guard let dlUrl = URL(string: "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_macos") else { return }
         var req = URLRequest(url: dlUrl, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 45)
-        req.setValue("YTDownload/2.4", forHTTPHeaderField: "User-Agent")
+        req.setValue("YTDownload/3.0", forHTTPHeaderField: "User-Agent")
         let sem = DispatchSemaphore(value: 0)
         var fetched: Data?
         var fetchErr: Error?
@@ -853,14 +1330,27 @@ final class DownloadEngine {
             let caption = Loc.f("eng.link_caption", i + 1, total)
             if total > 1 { log("— \(caption): \(link)") }
             do {
-                let saved = try downloadSingleVideo(
-                    request: request, tools: tools, url: link, folder: request.folder,
-                    nextSeq: &nextSeq, minDigits: minDigits,
-                    report: { msg, pct in
-                        self.progress(total > 1 ? "\(caption) · \(msg)" : msg, pct)
-                    },
-                    token: token
-                )
+                let u = URL(string: link)
+                let isCh = u.map { URLParser.isYouTubeChannelUrl($0) } ?? false
+                let isPl = isCh || (u.map { URLParser.isPlaylistUrl($0) } ?? false)
+                let saved: [String]
+                if isPl, let validUrl = u {
+                    let scoped = isCh ? URLParser.applyChannelTabScope(validUrl, scope: request.channelScope) : link
+                    saved = try downloadCollection(
+                        request: request, tools: tools, scopedUrl: scoped, isChannel: isCh,
+                        folder: request.folder, nextSeq: &nextSeq, minDigits: minDigits,
+                        report: { msg, pct in self.progress(total > 1 ? "\(caption) · \(msg)" : msg, pct) },
+                        token: token
+                    )
+                } else {
+                    let file = try downloadSingleVideo(
+                        request: request, tools: tools, url: link, folder: request.folder,
+                        prefix: "", knownTitle: nil, nextSeq: &nextSeq, minDigits: minDigits,
+                        report: { msg, pct in self.progress(total > 1 ? "\(caption) · \(msg)" : msg, pct) },
+                        token: token
+                    )
+                    saved = [file]
+                }
                 result.files.append(contentsOf: saved)
             } catch is CancellationError {
                 throw CancellationError()
@@ -882,119 +1372,365 @@ final class DownloadEngine {
         return result
     }
 
-    private func downloadSingleVideo(
+    private struct RawJob {
+        let scratch: String
+        let sourcePath: String
+        let title: String
+        let entryId: String
+        let prefix: String
+        let position: Int
+        let caption: String
+    }
+
+    private func loadResumeArchive(_ archivePath: String) -> [String: String] {
+        guard let content = try? String(contentsOfFile: archivePath, encoding: .utf8) else { return [:] }
+        var map: [String: String] = [:]
+        for line in content.components(separatedBy: .newlines) {
+            let parts = line.split(separator: "\t", maxSplits: 1).map(String.init)
+            if parts.count == 2 { map[parts[0]] = parts[1] }
+        }
+        return map
+    }
+
+    private func appendResumeArchive(_ archivePath: String, key: String, savedPath: String) {
+        let line = "\(key)\t\(savedPath)\n"
+        guard let data = line.data(using: .utf8) else { return }
+        if FileManager.default.fileExists(atPath: archivePath),
+           let fh = FileHandle(forWritingAtPath: archivePath) {
+            _ = try? fh.seekToEnd()
+            try? fh.write(contentsOf: data)
+            try? fh.close()
+        } else {
+            try? data.write(to: URL(fileURLWithPath: archivePath))
+        }
+    }
+
+    private func enumerateCollection(
+        ytdlp: String, scopedUrl: String, isChannel: Bool, scope: ChannelTabScope, token: CancellationToken
+    ) throws -> CachedCollectionInfo {
+        if let cached = PreviewService.tryGetCompletedCollection(scopedUrl), !cached.entries.isEmpty {
+            return cached
+        }
+        progress(Loc.t("eng.reading_playlist"), -1)
+        var entries: [CachedPlaylistEntry] = []
+        var title = ""
+        do {
+            _ = try runProcess(
+                ytdlp,
+                ["--ignore-config", "--no-warnings", "--yes-playlist", "--flat-playlist", "--lazy-playlist", "-j", "--", scopedUrl],
+                onStdout: { line in
+                    guard let data = line.data(using: .utf8),
+                          let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return }
+                    if let pt = obj["playlist_title"] as? String, !pt.isEmpty { title = pt }
+                    else if title.isEmpty, let ch = obj["playlist_uploader"] as? String, !ch.isEmpty { title = ch }
+                    let liveStatus = (obj["live_status"] as? String) ?? ""
+                    if (obj["is_live"] as? Bool) == true || liveStatus == "is_live" || liveStatus == "is_upcoming" { return }
+                    let id = (obj["id"] as? String) ?? ""
+                    var u = (obj["webpage_url"] as? String) ?? (obj["url"] as? String) ?? ""
+                    if !u.hasPrefix("http") && id.count == 11 { u = "https://www.youtube.com/watch?v=\(id)" }
+                    if u.isEmpty { return }
+                    let t = (obj["title"] as? String) ?? ""
+                    let unavail = t == "[Private video]" || t == "[Deleted video]"
+                    var dur = (obj["duration"] as? Int) ?? Int((obj["duration"] as? Double) ?? 0)
+                    if dur <= 0 && u.lowercased().contains("/shorts/") { dur = 35 }
+                    entries.append(CachedPlaylistEntry(id: id, url: u, title: t, durationSeconds: dur, isUnavailablePlaceholder: unavail))
+                },
+                onStderr: { self.log($0) },
+                token: token
+            )
+        } catch {
+            if isChannel && error.localizedDescription.lowercased().contains("tab") {
+                throw NSError(domain: "YTDownload", code: 33, userInfo: [NSLocalizedDescriptionKey: Loc.f("err.channel_tab_empty", "\(scope)")])
+            }
+            throw error
+        }
+        if entries.isEmpty {
+            throw NSError(domain: "YTDownload", code: 34, userInfo: [NSLocalizedDescriptionKey: Loc.t("err.playlist_empty")])
+        }
+        return CachedCollectionInfo(title: title, entries: entries)
+    }
+
+    private func downloadCollection(
         request: DownloadRequest,
         tools: (ytdlp: String, ffmpeg: String, ffprobe: String),
-        url: String,
+        scopedUrl: String,
+        isChannel: Bool,
         folder: String,
         nextSeq: inout Int,
         minDigits: Int,
         report: @escaping (String, Int) -> Void,
         token: CancellationToken
     ) throws -> [String] {
-        let scratch = (folder as NSString).appendingPathComponent(".ytdownload-" + UUID().uuidString)
-        let fm = FileManager.default
-        try fm.createDirectory(atPath: scratch, withIntermediateDirectories: true)
-        defer { try? fm.removeItem(atPath: scratch) }
+        let info = try enumerateCollection(ytdlp: tools.ytdlp, scopedUrl: scopedUrl, isChannel: isChannel, scope: request.channelScope, token: token)
+        let entries = info.entries
 
-        report(Loc.t("eng.fetching"), -1)
-        let ffmpegDir = (tools.ffmpeg as NSString).deletingLastPathComponent
-        var args = [
-            "--ignore-config", "--no-warnings",
-            "--ffmpeg-location", ffmpegDir,
-            "--socket-timeout", "20", "--retries", "3", "--fragment-retries", "3",
-            "--match-filter", "!is_live & live_status!=is_upcoming",
-            "--format", Self.selector(format: request.format, noAudio: request.noAudio)
-        ]
-        if request.height > 0 && !request.format.isAudio {
-            args += ["--format-sort", "res:\(request.height)"]
-        }
-        args += [
-            "--concurrent-fragments", "4",
-            "--merge-output-format", "mkv",
-            "--newline", "--progress",
-            "--progress-template", "download:YT_PROGRESS:%(progress._percent_str)s|%(progress._speed_str)s|%(progress._eta_str)s",
-            "--print", "before_dl:YTTITLE:%(title)s",
-            "--print", "after_move:YTFILE:%(filepath)s",
-            "--output", (scratch as NSString).appendingPathComponent("%(autonumber)03d.%(ext)s"),
-            "--", url
-        ]
-
-        var downloadedFiles: [(path: String, title: String)] = []
-        var currentTitle = "video"
-
-        _ = try runProcess(tools.ytdlp, args, onStdout: { line in
-            if line.hasPrefix("YTTITLE:") {
-                let t = String(line.dropFirst(8)).trimmingCharacters(in: .whitespacesAndNewlines)
-                if !t.isEmpty && t != "NA" {
-                    currentTitle = t
-                    self.log(Loc.f("eng.video_title", t))
-                }
-            } else if line.hasPrefix("YTFILE:") {
-                let p = String(line.dropFirst(7)).trimmingCharacters(in: .whitespacesAndNewlines)
-                if !p.isEmpty { downloadedFiles.append((p, currentTitle)) }
-            } else if line.hasPrefix("YT_PROGRESS:") {
-                let parts = String(line.dropFirst(12)).split(separator: "|", omittingEmptySubsequences: false).map(String.init)
-                let pctStr = parts.first?.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: "%", with: "") ?? ""
-                let pct = Double(pctStr).map { min(100, Int($0)) } ?? -1
-                var detail = Loc.f("eng.downloading", parts.first?.trimmingCharacters(in: .whitespaces) ?? "")
-                if parts.count > 1 && parts[1].trimmingCharacters(in: .whitespaces) != "N/A" {
-                    detail += "  ·  " + parts[1].trimmingCharacters(in: .whitespaces)
-                }
-                if parts.count > 2 && parts[2].trimmingCharacters(in: .whitespaces) != "N/A" {
-                    detail += "  ·  " + Loc.f("eng.eta", parts[2].trimmingCharacters(in: .whitespaces))
-                }
-                report(detail, pct)
-            } else {
-                self.log(line)
-            }
-        }, onStderr: { self.log($0) }, token: token)
-
-        try token.throwIfCancelled()
-        if downloadedFiles.isEmpty {
-            throw NSError(domain: "YTDownload", code: 32, userInfo: [NSLocalizedDescriptionKey: Loc.t("err.downloaded_missing")])
+        var targetFolder = folder
+        if (entries.count > 1 || isChannel) && !info.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            targetFolder = (folder as NSString).appendingPathComponent(Self.safeName(info.title))
+            try FileManager.default.createDirectory(atPath: targetFolder, withIntermediateDirectories: true)
+            log(Loc.f("eng.channel_subfolder", targetFolder))
         }
 
-        let hasZscale = supportsZscale(ffmpegPath: tools.ffmpeg, token: token)
+        log(Loc.f("eng.playlist_header", info.title.isEmpty ? "" : " — \(info.title)", entries.count))
+        let digits = max(minDigits, max(2, String(entries.count).count))
+        let archivePath = (targetFolder as NSString).appendingPathComponent(".ytdownload-done.txt")
+        let doneMap = loadResumeArchive(archivePath)
+        let effH = Self.effectiveDownloadHeight(requestedHeight: request.height, compression: request.compression)
+        let modeSig = "\(request.format.rawValue)|\(request.compression.rawValue)|\(effH)|\(request.noAudio ? 1 : 0)"
+
         var savedPaths: [String] = []
-        let ext = request.format.fileExtension
-        let customTag = Self.safeCustomTag(request.customName)
+        var pendingIndices: [Int] = []
+        var resumedCount = 0
 
-        for (idx, item) in downloadedFiles.enumerated() {
-            try token.throwIfCancelled()
-            let media = try probeMedia(ffprobe: tools.ffprobe, path: item.path, token: token)
-            let readyPath = (scratch as NSString).appendingPathComponent("ready-\(idx)\(ext)")
-            try convertMedia(
-                ffmpeg: tools.ffmpeg, source: item.path, destination: readyPath,
-                format: request.format, noAudio: request.noAudio, forResolve: request.forResolve,
-                media: media, hasZscale: hasZscale, report: report, token: token
-            )
-            let finalPath: String
-            if request.replaceTitle {
-                let baseName = customTag.isEmpty ? "video" : customTag
-                finalPath = try moveToNumberedPath(source: readyPath, folder: folder, baseName: baseName, ext: ext, nextSeq: &nextSeq, minDigits: minDigits)
-            } else {
-                let cleanTitle = Self.safeName(item.title)
-                let prefix = downloadedFiles.count > 1 ? String(format: "%02d - ", idx + 1) : ""
-                let suffix = customTag.isEmpty ? "" : " - \(customTag)"
-                finalPath = try moveToUniquePath(source: readyPath, folder: folder, baseName: prefix + cleanTitle + suffix, ext: ext)
+        for (i, e) in entries.enumerated() {
+            if !e.id.isEmpty, let prev = doneMap["\(e.id)|\(modeSig)"], FileManager.default.fileExists(atPath: prev) {
+                savedPaths.append(prev)
+                if request.replaceTitle { nextSeq += 1 }
+                resumedCount += 1
+                continue
             }
-            log(Loc.f("eng.saved", finalPath))
-            savedPaths.append(finalPath)
+            pendingIndices.append(i)
         }
+        if resumedCount > 0 { log(Loc.f("eng.resumed_skip", resumedCount)) }
+        if pendingIndices.isEmpty { return savedPaths }
+
+        if pendingIndices.count == 1 {
+            let idx = pendingIndices[0]
+            let e = entries[idx]
+            let caption = Loc.f("eng.video_caption", idx + 1, entries.count)
+            let prefix = entries.count > 1 ? String(format: "%0*d - ", digits, idx + 1) : ""
+            let file = try downloadSingleVideo(
+                request: request, tools: tools, url: e.url, folder: targetFolder,
+                prefix: prefix, knownTitle: e.title, nextSeq: &nextSeq, minDigits: digits,
+                report: { msg, pct in report("\(caption) · \(msg)", pct) }, token: token
+            )
+            savedPaths.append(file)
+            if !e.id.isEmpty { appendResumeArchive(archivePath, key: "\(e.id)|\(modeSig)", savedPath: file) }
+            return savedPaths
+        }
+
+        // 2-Stage Pipelined Producer/Consumer: download Video N+1 while VideoToolbox / FFmpeg compresses Video N
+        final class JobQueueBox {
+            let lock = NSLock()
+            var items: [RawJob] = []
+            var producerDone = false
+        }
+        let slotsSem = DispatchSemaphore(value: 2)
+        let itemsSem = DispatchSemaphore(value: 0)
+        let qBox = JobQueueBox()
+        let hasZscale = supportsZscale(ffmpegPath: tools.ffmpeg, token: token)
+
+        DispatchQueue.global(qos: .userInitiated).async {
+            for idx in pendingIndices {
+                if token.isCancelled { break }
+                slotsSem.wait()
+                if token.isCancelled { slotsSem.signal(); break }
+                let e = entries[idx]
+                let caption = Loc.f("eng.video_caption", idx + 1, entries.count)
+                let prefix = entries.count > 1 ? String(format: "%0*d - ", digits, idx + 1) : ""
+                do {
+                    if e.isUnavailablePlaceholder {
+                        throw NSError(domain: "YTDownload", code: 35, userInfo: [NSLocalizedDescriptionKey: "Unavailable video"])
+                    }
+                    let raw = try self.fetchRawVideoToScratch(
+                        request: request, tools: tools, url: e.url, folder: targetFolder,
+                        prefix: prefix, knownTitle: e.title, entryId: e.id, position: idx + 1, caption: caption,
+                        report: { msg, pct in report("\(caption) · \(msg)", pct) }, token: token
+                    )
+                    qBox.lock.lock()
+                    qBox.items.append(raw)
+                    qBox.lock.unlock()
+                    itemsSem.signal()
+                } catch {
+                    slotsSem.signal()
+                    if !token.isCancelled {
+                        let titleTag = e.title.isEmpty ? "" : " «\(e.title)»"
+                        self.log(Loc.f("eng.skipped_video", idx + 1, titleTag, error.localizedDescription))
+                    }
+                }
+            }
+            qBox.lock.lock()
+            qBox.producerDone = true
+            qBox.lock.unlock()
+            itemsSem.signal()
+        }
+
+        while true {
+            itemsSem.wait()
+            qBox.lock.lock()
+            let job: RawJob? = qBox.items.isEmpty ? nil : qBox.items.removeFirst()
+            let done = qBox.producerDone && qBox.items.isEmpty
+            qBox.lock.unlock()
+
+            guard let raw = job else {
+                if done { break }
+                continue
+            }
+            slotsSem.signal()
+            do {
+                try token.throwIfCancelled()
+                let saved = try finalizeRawVideo(
+                    request: request, tools: tools, job: raw, folder: targetFolder,
+                    hasZscale: hasZscale, nextSeq: &nextSeq, minDigits: digits,
+                    report: { msg, pct in report("\(raw.caption) · \(msg)", pct) }, token: token
+                )
+                savedPaths.append(saved)
+                if !raw.entryId.isEmpty {
+                    appendResumeArchive(archivePath, key: "\(raw.entryId)|\(modeSig)", savedPath: saved)
+                }
+            } catch is CancellationError {
+                try? FileManager.default.removeItem(atPath: raw.scratch)
+                throw CancellationError()
+            } catch {
+                try? FileManager.default.removeItem(atPath: raw.scratch)
+                let titleTag = raw.title.isEmpty ? "" : " «\(raw.title)»"
+                log(Loc.f("eng.skipped_video", raw.position, titleTag, error.localizedDescription))
+            }
+            if done { break }
+        }
+
         return savedPaths
     }
 
-    private struct MediaProbe {
-        var hasVideo = false
-        var hasAudio = false
-        var videoCodec = ""
-        var audioCodec = ""
-        var width = 0
-        var height = 0
-        var fps = "30"
-        var duration: Double = 0
-        var isHdr = false
+    private func fetchRawVideoToScratch(
+        request: DownloadRequest,
+        tools: (ytdlp: String, ffmpeg: String, ffprobe: String),
+        url: String,
+        folder: String,
+        prefix: String,
+        knownTitle: String?,
+        entryId: String,
+        position: Int,
+        caption: String,
+        report: @escaping (String, Int) -> Void,
+        token: CancellationToken
+    ) throws -> RawJob {
+        let scratch = (folder as NSString).appendingPathComponent(".ytdownload-" + UUID().uuidString)
+        let fm = FileManager.default
+        try fm.createDirectory(atPath: scratch, withIntermediateDirectories: true)
+
+        do {
+            report(Loc.t("eng.fetching"), -1)
+            let ffmpegDir = (tools.ffmpeg as NSString).deletingLastPathComponent
+            var args = [
+                "--ignore-config", "--no-warnings", "--no-playlist",
+                "--ffmpeg-location", ffmpegDir,
+                "--socket-timeout", "20", "--retries", "3", "--fragment-retries", "3",
+                "--match-filter", "!is_live & live_status!=is_upcoming",
+                "--format", Self.selector(format: request.format, noAudio: request.noAudio)
+            ]
+            let effH = Self.effectiveDownloadHeight(requestedHeight: request.height, compression: request.compression)
+            if effH > 0 && !request.format.isAudio {
+                args += ["--format-sort", "res:\(effH)"]
+            }
+            args += [
+                "--concurrent-fragments", "4",
+                "--merge-output-format", "mkv",
+                "--newline", "--progress",
+                "--progress-template", "download:YT_PROGRESS:%(progress._percent_str)s|%(progress._speed_str)s|%(progress._eta_str)s",
+                "--print", "before_dl:YTTITLE:%(title)s",
+                "--print", "after_move:YTFILE:%(filepath)s",
+                "--output", (scratch as NSString).appendingPathComponent("source.%(ext)s"),
+                "--", url
+            ]
+
+            var sourceFile: String?
+            var currentTitle = (knownTitle?.isEmpty == false) ? knownTitle! : "video"
+
+            _ = try runProcess(tools.ytdlp, args, onStdout: { line in
+                if line.hasPrefix("YTTITLE:") {
+                    let t = String(line.dropFirst(8)).trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !t.isEmpty && t != "NA" {
+                        currentTitle = t
+                        self.log(Loc.f("eng.video_title", t))
+                    }
+                } else if line.hasPrefix("YTFILE:") {
+                    let p = String(line.dropFirst(7)).trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !p.isEmpty { sourceFile = p }
+                } else if line.hasPrefix("YT_PROGRESS:") {
+                    let parts = String(line.dropFirst(12)).split(separator: "|", omittingEmptySubsequences: false).map(String.init)
+                    let pctStr = parts.first?.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: "%", with: "") ?? ""
+                    let pct = Double(pctStr).map { min(100, Int($0)) } ?? -1
+                    var detail = Loc.f("eng.downloading", parts.first?.trimmingCharacters(in: .whitespaces) ?? "")
+                    if parts.count > 1 && parts[1].trimmingCharacters(in: .whitespaces) != "N/A" {
+                        detail += "  ·  " + parts[1].trimmingCharacters(in: .whitespaces)
+                    }
+                    if parts.count > 2 && parts[2].trimmingCharacters(in: .whitespaces) != "N/A" {
+                        detail += "  ·  " + Loc.f("eng.eta", parts[2].trimmingCharacters(in: .whitespaces))
+                    }
+                    report(detail, pct)
+                } else {
+                    self.log(line)
+                }
+            }, onStderr: { self.log($0) }, token: token)
+
+            try token.throwIfCancelled()
+            guard let src = sourceFile, fm.fileExists(atPath: src) else {
+                throw NSError(domain: "YTDownload", code: 32, userInfo: [NSLocalizedDescriptionKey: Loc.t("err.downloaded_missing")])
+            }
+            return RawJob(scratch: scratch, sourcePath: src, title: currentTitle, entryId: entryId, prefix: prefix, position: position, caption: caption)
+        } catch {
+            try? fm.removeItem(atPath: scratch)
+            throw error
+        }
+    }
+
+    private func finalizeRawVideo(
+        request: DownloadRequest,
+        tools: (ytdlp: String, ffmpeg: String, ffprobe: String),
+        job: RawJob,
+        folder: String,
+        hasZscale: Bool,
+        nextSeq: inout Int,
+        minDigits: Int,
+        report: @escaping (String, Int) -> Void,
+        token: CancellationToken
+    ) throws -> String {
+        defer { try? FileManager.default.removeItem(atPath: job.scratch) }
+        let media = try probeMedia(ffprobe: tools.ffprobe, path: job.sourcePath, token: token)
+        let ext = request.format.fileExtension
+        let readyPath = (job.scratch as NSString).appendingPathComponent("ready\(ext)")
+        try convertMedia(
+            ffmpeg: tools.ffmpeg, source: job.sourcePath, destination: readyPath,
+            format: request.format, noAudio: request.noAudio, forResolve: request.forResolve,
+            compression: request.compression, media: media, hasZscale: hasZscale, report: report, token: token
+        )
+
+        let customTag = Self.safeCustomTag(request.customName)
+        let finalPath: String
+        if request.replaceTitle {
+            let baseName = customTag.isEmpty ? "video" : customTag
+            finalPath = try moveToNumberedPath(source: readyPath, folder: folder, baseName: baseName, ext: ext, nextSeq: &nextSeq, minDigits: minDigits)
+        } else {
+            let cleanTitle = Self.safeName(job.title)
+            let suffix = customTag.isEmpty ? "" : " - \(customTag)"
+            finalPath = try moveToUniquePath(source: readyPath, folder: folder, baseName: job.prefix + cleanTitle + suffix, ext: ext)
+        }
+        log(Loc.f("eng.saved", finalPath))
+        return finalPath
+    }
+
+    private func downloadSingleVideo(
+        request: DownloadRequest,
+        tools: (ytdlp: String, ffmpeg: String, ffprobe: String),
+        url: String,
+        folder: String,
+        prefix: String,
+        knownTitle: String?,
+        nextSeq: inout Int,
+        minDigits: Int,
+        report: @escaping (String, Int) -> Void,
+        token: CancellationToken
+    ) throws -> String {
+        let raw = try fetchRawVideoToScratch(
+            request: request, tools: tools, url: url, folder: folder,
+            prefix: prefix, knownTitle: knownTitle, entryId: "", position: 1, caption: "", report: report, token: token
+        )
+        let hasZscale = supportsZscale(ffmpegPath: tools.ffmpeg, token: token)
+        return try finalizeRawVideo(
+            request: request, tools: tools, job: raw, folder: folder,
+            hasZscale: hasZscale, nextSeq: &nextSeq, minDigits: minDigits, report: report, token: token
+        )
     }
 
     private func probeMedia(ffprobe: String, path: String, token: CancellationToken) throws -> MediaProbe {
@@ -1020,7 +1756,7 @@ final class DownloadEngine {
                     let trc = ((s["color_transfer"] as? String) ?? "").lowercased()
                     let pri = ((s["color_primaries"] as? String) ?? "").lowercased()
                     let pix = ((s["pix_fmt"] as? String) ?? "").lowercased()
-                    info.isHdr = trc == "smpte2084" || trc == "arib-std-b67" || pri == "bt2020" || pix.contains("10") && pri == "bt2020"
+                    info.isHdr = trc == "smpte2084" || trc == "arib-std-b67" || pri == "bt2020" || (pix.contains("10") && pri == "bt2020")
                     let rate = (s["avg_frame_rate"] as? String) ?? (s["r_frame_rate"] as? String) ?? "30"
                     if parseRate(rate) >= 1 { info.fps = rate }
                 }
@@ -1046,12 +1782,12 @@ final class DownloadEngine {
         return ok
     }
 
-    private func convertMedia(
-        ffmpeg: String, source: String, destination: String,
+    static func conversionArguments(
+        source: String, destination: String,
         format: ExportFormat, noAudio: Bool, forResolve: Bool,
-        media: MediaProbe, hasZscale: Bool,
-        report: @escaping (String, Int) -> Void, token: CancellationToken
-    ) throws {
+        compression: CompressionMode, gpu: GpuEncoderKind,
+        media: MediaProbe, hasZscale: Bool
+    ) throws -> [String] {
         var args = ["-hide_banner", "-nostdin", "-y", "-i", source, "-map_metadata", "-1", "-map_chapters", "-1"]
         if format.isAudio {
             if !media.hasAudio { throw NSError(domain: "YTDownload", code: 40, userInfo: [NSLocalizedDescriptionKey: Loc.t("err.no_audio_track")]) }
@@ -1062,10 +1798,108 @@ final class DownloadEngine {
             case .flac: args += ["-c:a", "flac"]
             default: args += ["-c:a", "pcm_s24le", "-rf64", "auto"]
             }
+        } else if compression != .none {
+            if !media.hasVideo { throw NSError(domain: "YTDownload", code: 41, userInfo: [NSLocalizedDescriptionKey: Loc.t("err.no_video_track")]) }
+            args += ["-map", "0:v:0"]
+            let keepAudio = keepsVideoAudio(format, noAudio: noAudio) && media.hasAudio
+            let vf = buildCompressedVideoFilter(media: media, pixel: "yuv420p", compression: compression, hasZscale: hasZscale)
+            if media.isHdr {
+                args += ["-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709"]
+            }
+            args += ["-vf", vf]
+            if compression == .aiVision720p {
+                args += ["-r", "5", "-fps_mode", "cfr"]
+            } else if compression == .aiVision480p {
+                args += ["-r", "4", "-fps_mode", "cfr"]
+            } else if forResolve || format == .webmVp9 {
+                args += ["-r", media.fps, "-fps_mode", "cfr"]
+            }
+            args += ["-pix_fmt", "yuv420p"]
+
+            if format == .webmVp9 {
+                let crf = compression == .light ? 30 : (compression == .balanced ? 35 : (compression == .strong ? 39 : 43))
+                args += ["-c:v", "libvpx-vp9", "-crf", "\(crf)", "-b:v", "0", "-row-mt", "1", "-deadline", "good", "-cpu-used", "4"]
+                if keepAudio {
+                    let ai = SizeEstimator.isAiVision(compression)
+                    args += ["-map", "0:a:0", "-c:a", "libopus", "-b:a", ai ? "48k" : "96k", "-ar", "48000", "-ac", ai ? "1" : "2"]
+                } else { args.append("-an") }
+            } else {
+                let useHevc = (format == .mp4Hevc || format == .mkvCopy)
+                let targetMb = SizeEstimator.targetMbFor(compression)
+                var targetKbps = 0
+                if targetMb > 0 {
+                    let dur = max(1.0, media.duration > 0 ? media.duration : 60.0)
+                    let audKbps = keepAudio ? 96 : 0
+                    targetKbps = max(65, Int(floor((Double(targetMb) * 8192.0 * 0.94) / dur)) - audKbps)
+                }
+
+                if gpu == .appleVideoToolbox {
+                    args += ["-c:v", useHevc ? "hevc_videotoolbox" : "h264_videotoolbox"]
+                    if targetKbps > 0 {
+                        let maxK = Int((Double(targetKbps) * 1.12).rounded())
+                        args += ["-b:v", "\(targetKbps)k", "-maxrate", "\(maxK)k"]
+                    } else {
+                        let qv: Int
+                        switch compression {
+                        case .light: qv = 65
+                        case .balanced: qv = 55
+                        case .strong: qv = 45
+                        case .maximum: qv = 35
+                        case .aiVision720p: qv = 38
+                        case .aiVision480p: qv = 36
+                        default: qv = 55
+                        }
+                        args += ["-q:v", "\(qv)"]
+                    }
+                } else {
+                    let crf: Int
+                    if useHevc {
+                        switch compression {
+                        case .light: crf = 26
+                        case .balanced: crf = 30
+                        case .strong: crf = 34
+                        case .maximum: crf = 38
+                        case .aiVision720p: crf = 35
+                        case .aiVision480p: crf = 36
+                        default: crf = 26
+                        }
+                        args += ["-c:v", "libx265", "-preset", "fast", "-crf", "\(crf)", "-x265-params", "log-level=error"]
+                    } else {
+                        switch compression {
+                        case .light: crf = 23
+                        case .balanced: crf = 27
+                        case .strong: crf = 31
+                        case .maximum: crf = 35
+                        case .aiVision720p: crf = 33
+                        case .aiVision480p: crf = 34
+                        default: crf = 24
+                        }
+                        args += ["-c:v", "libx264", "-preset", "fast", "-crf", "\(crf)", "-profile:v", "high"]
+                    }
+                    if targetKbps > 0 {
+                        args += ["-maxrate", "\(targetKbps)k", "-bufsize", "\(targetKbps * 2)k"]
+                    }
+                }
+
+                if SizeEstimator.isAiVision(compression) {
+                    args += ["-g", "100"]
+                }
+                if format != .mkvCopy {
+                    args += ["-tag:v", useHevc ? "hvc1" : "avc1", "-movflags", "+faststart"]
+                }
+                if keepAudio {
+                    if SizeEstimator.isAiVision(compression) {
+                        args += ["-map", "0:a:0", "-c:a", "aac", "-b:a", "48k", "-ar", "24000", "-ac", "1"]
+                    } else {
+                        let audBr = (compression == .light || compression == .balanced) ? "128k" : "96k"
+                        args += ["-map", "0:a:0", "-c:a", "aac", "-b:a", audBr, "-ar", "48000", "-ac", "2"]
+                    }
+                } else { args.append("-an") }
+            }
         } else {
             if !media.hasVideo { throw NSError(domain: "YTDownload", code: 41, userInfo: [NSLocalizedDescriptionKey: Loc.t("err.no_video_track")]) }
             args += ["-map", "0:v:0"]
-            let keepAudio = Self.keepsVideoAudio(format, noAudio: noAudio) && media.hasAudio
+            let keepAudio = keepsVideoAudio(format, noAudio: noAudio) && media.hasAudio
             let canFastCopyMp4 = !forResolve && !media.isHdr && (media.width % 2 == 0) && (media.height % 2 == 0) &&
                 ((format == .mp4H264 && media.videoCodec == "h264") || (format == .mp4Hevc && media.videoCodec == "hevc"))
 
@@ -1089,7 +1923,6 @@ final class DownloadEngine {
                 let pixel = format.isMov ? "yuv422p10le" : "yuv420p"
                 let vf = buildVideoFilter(media: media, pixel: pixel, padDnxhr: format == .movDnxhr, hasZscale: hasZscale)
                 if media.isHdr {
-                    log(Loc.t("eng.hdr_sdr"))
                     args += ["-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709"]
                 }
                 args += ["-vf", vf, "-r", media.fps, "-fps_mode", "cfr", "-pix_fmt", pixel]
@@ -1106,18 +1939,65 @@ final class DownloadEngine {
             }
         }
         args += ["-progress", "pipe:1", "-nostats", destination]
+        return args
+    }
 
+    private func convertMedia(
+        ffmpeg: String, source: String, destination: String,
+        format: ExportFormat, noAudio: Bool, forResolve: Bool,
+        compression: CompressionMode, media: MediaProbe, hasZscale: Bool,
+        report: @escaping (String, Int) -> Void, token: CancellationToken
+    ) throws {
+        if media.isHdr && !format.isAudio && (compression != .none || format != .mkvCopy) {
+            log(Loc.t("eng.hdr_sdr"))
+        }
+        let gpu: GpuEncoderKind = (compression != .none && !format.isAudio) ? Self.probeBestGpuEncoder() : .none
         report(format.isAudio ? Loc.t("eng.converting_audio") : Loc.t("eng.converting_video"), -1)
-        _ = try runProcess(ffmpeg, args, onStdout: { line in
+
+        let onOut: (String) -> Void = { line in
             if line.hasPrefix("out_time_us="), media.duration > 0,
                let micros = Double(line.dropFirst(12)) {
                 let pct = min(99, max(0, Int((micros / 1_000_000.0 / media.duration) * 100.0)))
                 report(Loc.f(format.isAudio ? "eng.converting_audio_pct" : "eng.converting_video_pct", pct), pct)
             }
-        }, onStderr: { self.log($0) }, token: token)
+        }
+
+        do {
+            let args = try Self.conversionArguments(
+                source: source, destination: destination, format: format, noAudio: noAudio,
+                forResolve: forResolve, compression: compression, gpu: gpu, media: media, hasZscale: hasZscale
+            )
+            _ = try runProcess(ffmpeg, args, onStdout: onOut, onStderr: { self.log($0) }, token: token)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            if gpu == .none { throw error }
+            log(Loc.t("eng.gpu_fallback"))
+            try? FileManager.default.removeItem(atPath: destination)
+            let cpuArgs = try Self.conversionArguments(
+                source: source, destination: destination, format: format, noAudio: noAudio,
+                forResolve: forResolve, compression: compression, gpu: .none, media: media, hasZscale: hasZscale
+            )
+            _ = try runProcess(ffmpeg, cpuArgs, onStdout: onOut, onStderr: { self.log($0) }, token: token)
+        }
     }
 
-    private func buildVideoFilter(media: MediaProbe, pixel: String, padDnxhr: Bool, hasZscale: Bool) -> String {
+    private static func buildCompressedVideoFilter(media: MediaProbe, pixel: String, compression: CompressionMode, hasZscale: Bool) -> String {
+        var scalePart: String
+        if compression == .aiVision720p {
+            scalePart = "fps=5,scale='if(gt(iw,ih),-2,min(720,trunc(iw/2)*2))':'if(gt(iw,ih),min(720,trunc(ih/2)*2),-2)',setsar=1"
+        } else if compression == .aiVision480p {
+            scalePart = "fps=4,scale='if(gt(iw,ih),-2,min(480,trunc(iw/2)*2))':'if(gt(iw,ih),min(480,trunc(ih/2)*2),-2)',setsar=1"
+        } else {
+            scalePart = "scale=trunc(iw/2)*2:trunc(ih/2)*2,setsar=1"
+        }
+        if media.isHdr && hasZscale {
+            scalePart = "zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=tonemap=mobius:desat=0,zscale=t=bt709:m=bt709:r=limited," + scalePart
+        }
+        return scalePart + ",format=\(pixel)"
+    }
+
+    private static func buildVideoFilter(media: MediaProbe, pixel: String, padDnxhr: Bool, hasZscale: Bool) -> String {
         var filter = "scale=trunc(iw/2)*2:trunc(ih/2)*2,setsar=1"
         if media.isHdr && hasZscale {
             filter = "zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=tonemap=mobius:desat=0,zscale=t=bt709:m=bt709:r=limited," + filter
@@ -1206,7 +2086,7 @@ final class DownloadEngine {
         token.register(p)
         p.waitUntilExit()
         group.wait()
-        token.register(nil)
+        token.unregister(p)
         try token.throwIfCancelled()
 
         if p.terminationStatus != 0 {
