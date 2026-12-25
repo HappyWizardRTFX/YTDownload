@@ -607,8 +607,8 @@ final class LinkPreviewItem {
             let curShort = min(chosen.width, chosen.height)
             if curShort > targetShort {
                 let scale = Double(targetShort) / Double(curShort)
-                let sw = (Int((Double(chosen.width) * scale).rounded()) / 2) * 2
-                let sh = (Int((Double(chosen.height) * scale).rounded()) / 2) * 2
+                let sw = Int((Double(chosen.width) * scale / 2.0).rounded()) * 2
+                let sh = Int((Double(chosen.height) * scale / 2.0).rounded()) * 2
                 return "\(sw)×\(sh)"
             }
         }

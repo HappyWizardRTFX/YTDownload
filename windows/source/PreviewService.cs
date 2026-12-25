@@ -115,8 +115,8 @@ namespace YTDownload
                 int curShort = Math.Min(chosen.Width, chosen.Height);
                 if (curShort > targetShort) {
                     double scale = (double)targetShort / curShort;
-                    int sw = ((int)Math.Round(chosen.Width * scale) / 2) * 2;
-                    int sh = ((int)Math.Round(chosen.Height * scale) / 2) * 2;
+                    int sw = (int)Math.Round(chosen.Width * scale / 2.0) * 2;
+                    int sh = (int)Math.Round(chosen.Height * scale / 2.0) * 2;
                     return sw.ToString(CultureInfo.InvariantCulture) + "×" + sh.ToString(CultureInfo.InvariantCulture);
                 }
             }
