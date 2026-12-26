@@ -1794,7 +1794,7 @@ final class DownloadEngine {
             args += ["-map", "0:a:0", "-vn", "-ar", "48000", "-ac", "2"]
             switch format {
             case .mp3: args += ["-c:a", "libmp3lame", "-b:a", "320k", "-id3v2_version", "3"]
-            case .m4a: args += ["-c:a", "aac", "-b:a", "320k", "-movflags", "+faststart"]
+            case .m4a: args += ["-c:a", "aac", "-aac_coder", "fast", "-b:a", "320k", "-movflags", "+faststart"]
             case .flac: args += ["-c:a", "flac"]
             default: args += ["-c:a", "pcm_s24le", "-rf64", "auto"]
             }
@@ -1889,10 +1889,10 @@ final class DownloadEngine {
                 }
                 if keepAudio {
                     if SizeEstimator.isAiVision(compression) {
-                        args += ["-map", "0:a:0", "-c:a", "aac", "-b:a", "48k", "-ar", "24000", "-ac", "1"]
+                        args += ["-map", "0:a:0", "-c:a", "aac", "-aac_coder", "fast", "-b:a", "64k", "-ar", "48000", "-ac", "1"]
                     } else {
                         let audBr = (compression == .light || compression == .balanced) ? "128k" : "96k"
-                        args += ["-map", "0:a:0", "-c:a", "aac", "-b:a", audBr, "-ar", "48000", "-ac", "2"]
+                        args += ["-map", "0:a:0", "-c:a", "aac", "-aac_coder", "fast", "-b:a", audBr, "-ar", "48000", "-ac", "2"]
                     }
                 } else { args.append("-an") }
             }
@@ -1909,7 +1909,7 @@ final class DownloadEngine {
             } else if canFastCopyMp4 {
                 args += ["-c:v", "copy", "-tag:v", format == .mp4Hevc ? "hvc1" : "avc1", "-movflags", "+faststart"]
                 if keepAudio {
-                    args += media.audioCodec == "aac" ? ["-map", "0:a:0", "-c:a", "copy"] : ["-map", "0:a:0", "-c:a", "aac", "-b:a", "320k", "-ar", "48000", "-ac", "2"]
+                    args += media.audioCodec == "aac" ? ["-map", "0:a:0", "-c:a", "copy"] : ["-map", "0:a:0", "-c:a", "aac", "-aac_coder", "fast", "-b:a", "320k", "-ar", "48000", "-ac", "2"]
                 } else { args.append("-an") }
             } else if format == .webmVp9 {
                 if media.videoCodec == "vp9" && !media.isHdr {
@@ -1933,8 +1933,11 @@ final class DownloadEngine {
                 default: args += ["-c:v", "libx264", "-preset", "fast", "-crf", "18", "-profile:v", "high", "-tag:v", "avc1", "-movflags", "+faststart"]
                 }
                 if keepAudio {
-                    args += ["-map", "0:a:0", "-c:a", format.isMov ? "pcm_s24le" : "aac", "-ar", "48000", "-ac", "2"]
-                    if !format.isMov { args += ["-b:a", "320k"] }
+                    if format.isMov {
+                        args += ["-map", "0:a:0", "-c:a", "pcm_s24le", "-ar", "48000", "-ac", "2"]
+                    } else {
+                        args += ["-map", "0:a:0", "-c:a", "aac", "-aac_coder", "fast", "-b:a", "320k", "-ar", "48000", "-ac", "2"]
+                    }
                 } else { args.append("-an") }
             }
         }
@@ -1967,7 +1970,7 @@ final class DownloadEngine {
                 source: source, destination: destination, format: format, noAudio: noAudio,
                 forResolve: forResolve, compression: compression, gpu: gpu, media: media, hasZscale: hasZscale
             )
-            _ = try runProcess(ffmpeg, args, onStdout: onOut, onStderr: { self.log($0) }, token: token)
+            _ = try runProcess(ffmpeg, args, onStdout: onOut, onStderr: { self.log($0) }, token: token, stallTimeoutSeconds: 300)
         } catch is CancellationError {
             throw CancellationError()
         } catch {
@@ -1978,7 +1981,7 @@ final class DownloadEngine {
                 source: source, destination: destination, format: format, noAudio: noAudio,
                 forResolve: forResolve, compression: compression, gpu: .none, media: media, hasZscale: hasZscale
             )
-            _ = try runProcess(ffmpeg, cpuArgs, onStdout: onOut, onStderr: { self.log($0) }, token: token)
+            _ = try runProcess(ffmpeg, cpuArgs, onStdout: onOut, onStderr: { self.log($0) }, token: token, stallTimeoutSeconds: 300)
         }
     }
 
@@ -2037,7 +2040,7 @@ final class DownloadEngine {
         }
     }
 
-    private func runProcess(_ executable: String, _ args: [String], onStdout: ((String) -> Void)?, onStderr: ((String) -> Void)?, token: CancellationToken) throws -> String {
+    private func runProcess(_ executable: String, _ args: [String], onStdout: ((String) -> Void)?, onStderr: ((String) -> Void)?, token: CancellationToken, stallTimeoutSeconds: TimeInterval = 0) throws -> String {
         try token.throwIfCancelled()
         let p = Process()
         p.executableURL = URL(fileURLWithPath: executable)
@@ -2051,44 +2054,102 @@ final class DownloadEngine {
 
         var collected = ""
         var errLines: [String] = []
+        var lastActivity = Date()
         let lock = NSLock()
+        let crSet = CharacterSet(charactersIn: "\r")
 
         let group = DispatchGroup()
+        let outHandle = outPipe.fileHandleForReading
         group.enter()
         DispatchQueue.global(qos: .userInitiated).async {
-            let data = outPipe.fileHandleForReading.readDataToEndOfFile()
-            if let text = String(data: data, encoding: .utf8) {
+            var remainder = Data()
+            var allData = Data()
+            while true {
+                let chunk = outHandle.availableData
+                if chunk.isEmpty { break }
+                lock.lock(); lastActivity = Date(); lock.unlock()
                 if let cb = onStdout {
-                    for line in text.components(separatedBy: .newlines) where !line.isEmpty { cb(line) }
+                    remainder.append(chunk)
+                    while let nl = remainder.firstIndex(of: 0x0A) {
+                        let lineData = remainder.subdata(in: 0..<nl)
+                        remainder.removeSubrange(0...nl)
+                        if let line = String(data: lineData, encoding: .utf8)?.trimmingCharacters(in: crSet), !line.isEmpty {
+                            cb(line)
+                        }
+                    }
                 } else {
-                    lock.lock(); collected = text; lock.unlock()
+                    allData.append(chunk)
                 }
+            }
+            if let cb = onStdout {
+                if !remainder.isEmpty, let line = String(data: remainder, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines), !line.isEmpty {
+                    cb(line)
+                }
+            } else if let text = String(data: allData, encoding: .utf8) {
+                lock.lock(); collected = text; lock.unlock()
             }
             group.leave()
         }
 
+        let errHandle = errPipe.fileHandleForReading
         group.enter()
         DispatchQueue.global(qos: .userInitiated).async {
-            let data = errPipe.fileHandleForReading.readDataToEndOfFile()
-            if let text = String(data: data, encoding: .utf8) {
-                for line in text.components(separatedBy: .newlines) where !line.isEmpty {
-                    lock.lock()
-                    errLines.append(line)
-                    if errLines.count > 12 { errLines.removeFirst() }
-                    lock.unlock()
-                    onStderr?(line)
+            var remainder = Data()
+            let emitErr: (String) -> Void = { line in
+                lock.lock()
+                errLines.append(line)
+                if errLines.count > 12 { errLines.removeFirst() }
+                lock.unlock()
+                onStderr?(line)
+            }
+            while true {
+                let chunk = errHandle.availableData
+                if chunk.isEmpty { break }
+                lock.lock(); lastActivity = Date(); lock.unlock()
+                remainder.append(chunk)
+                while let nl = remainder.firstIndex(of: 0x0A) {
+                    let lineData = remainder.subdata(in: 0..<nl)
+                    remainder.removeSubrange(0...nl)
+                    if let line = String(data: lineData, encoding: .utf8)?.trimmingCharacters(in: crSet), !line.isEmpty {
+                        emitErr(line)
+                    }
                 }
+            }
+            if !remainder.isEmpty, let line = String(data: remainder, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines), !line.isEmpty {
+                emitErr(line)
             }
             group.leave()
         }
 
         try p.run()
         token.register(p)
+        var stalled = false
+        while p.isRunning {
+            Thread.sleep(forTimeInterval: 0.25)
+            if token.isCancelled {
+                p.terminate()
+                break
+            }
+            if stallTimeoutSeconds > 0 {
+                lock.lock()
+                let idle = Date().timeIntervalSince(lastActivity)
+                lock.unlock()
+                if idle > stallTimeoutSeconds {
+                    stalled = true
+                    p.terminate()
+                    break
+                }
+            }
+        }
         p.waitUntilExit()
         group.wait()
         token.unregister(p)
         try token.throwIfCancelled()
 
+        if stalled {
+            throw NSError(domain: "YTDownload", code: 98,
+                          userInfo: [NSLocalizedDescriptionKey: "\((executable as NSString).lastPathComponent) stalled without progress for \(Int(stallTimeoutSeconds))s."])
+        }
         if p.terminationStatus != 0 {
             let msg = errLines.joined(separator: "\n")
             throw NSError(domain: "YTDownload", code: Int(p.terminationStatus),

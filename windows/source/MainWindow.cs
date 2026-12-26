@@ -42,7 +42,8 @@ namespace YTDownload
                 RenderPreview(args[2], true, Loc.DefaultCode, dpiPct, folderOverride, true);
                 return;
             }
-            Application.Run(new MainWindow());
+            bool autoStartQueue = args != null && args.Any(a => String.Equals(a, "--autostart-queue", StringComparison.OrdinalIgnoreCase));
+            Application.Run(new MainWindow(true, 0, autoStartQueue));
         }
 
         static void EnableModernTls()
@@ -299,8 +300,10 @@ namespace YTDownload
         readonly ToolTip tips = new ToolTip { InitialDelay = 220, AutoPopDelay = 12000, ShowAlways = true };
         readonly string home = AppDomain.CurrentDomain.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar);
         readonly string settingsPath;
+        readonly string queuePath;
         readonly bool persistSettings;
-        readonly object logLock = new object(), progressLock = new object();
+        readonly bool autoStartQueueOnShown;
+        readonly object logLock = new object(), progressLock = new object(), queueSaveLock = new object();
         readonly TaskbarProgress taskbar = new TaskbarProgress();
 
         readonly List<QueuedDownloadItem> downloadQueue = new List<QueuedDownloadItem>();
@@ -330,12 +333,15 @@ namespace YTDownload
         internal SmartUrlBox url { get { return linkRows[0].Input; } }
         static int S(int px) { return UiScale.S(px); }
 
-        public MainWindow() : this(true, 0) { }
-        internal MainWindow(bool loadSavedSettings) : this(loadSavedSettings, 0) { }
-        internal MainWindow(bool loadSavedSettings, int simulatedDpiPercent)
+        public MainWindow() : this(true, 0, false) { }
+        internal MainWindow(bool loadSavedSettings) : this(loadSavedSettings, 0, false) { }
+        internal MainWindow(bool loadSavedSettings, int simulatedDpiPercent) : this(loadSavedSettings, simulatedDpiPercent, false) { }
+        internal MainWindow(bool loadSavedSettings, int simulatedDpiPercent, bool autoStartQueue)
         {
             persistSettings = loadSavedSettings;
+            autoStartQueueOnShown = autoStartQueue;
             settingsPath = Path.Combine(home, "settings.json");
+            queuePath = Path.Combine(home, "queue.json");
             LinkPreviewService.ToolsFolder = Path.Combine(home, "tools");
             Loc.SetLanguage(Loc.DefaultCode);
 
@@ -404,7 +410,7 @@ namespace YTDownload
             versionPill = new PillBadge {
                 Location = new Point(S(222), S(11)), Font = UiScale.Font(8F, FontStyle.Bold), Height = S(21)
             };
-            versionPill.SetStyle("v3.1", Theme.SoftAccentBg, Theme.SoftAccentBorder, Theme.Accent);
+            versionPill.SetStyle("v3.2", Theme.SoftAccentBg, Theme.SoftAccentBorder, Theme.Accent);
             subtitleLabel = new Label {
                 Font = UiScale.Font(9.5F), ForeColor = Theme.TextSecondary, UseMnemonic = false,
                 Location = new Point(S(60), S(37)), AutoSize = true, BackColor = Theme.Bg
@@ -879,13 +885,22 @@ namespace YTDownload
             // Initialize defaults: High 1080p, MP4 (H.264), No audio = true, Resolve = true, CustomName = "downloaded"
             PopulateLocalizedOptions(1);
             AcceptButton = start;
-            if (loadSavedSettings) LoadSettings();
+            if (loadSavedSettings) {
+                LoadSettings();
+                LoadQueueState();
+            }
             ApplyLocalizedText();
             UpdatePreviewQualityContext();
             RefreshLinksSummary();
-            Shown += delegate {
+            SyncQueueLayout();
+            Shown += async delegate {
                 BeginBackgroundEngineCheck();
                 BeginBackgroundGpuProbe();
+                if (autoStartQueueOnShown && downloadQueue.Any(q => q.State == QueueItemState.Pending)) {
+                    await Task.Delay(250);
+                    if (!IsDisposed && cancellation == null && !isUpdatingEngine)
+                        await StartOrResumeQueue();
+                }
             };
 
             Resize += delegate { SyncQueueLayout(); };
@@ -911,7 +926,10 @@ namespace YTDownload
                 if (cancellation != null) { e.Cancel = true; closeWhenDone = true; CancelWork(); return; }
                 previewDebounceTimer.Stop();
                 if (previewCts != null) { try { previewCts.Cancel(); previewCts.Dispose(); } catch { } previewCts = null; }
-                if (persistSettings) SaveSettings();
+                if (persistSettings) {
+                    SaveSettings();
+                    SaveQueueState();
+                }
             };
         }
 
@@ -1302,7 +1320,8 @@ namespace YTDownload
 
             if (!hasLogActivity) {
                 messages.Text = Loc.T("log.welcome");
-                status.Text = Loc.T("status.ready");
+                int waitingCount = downloadQueue.Count(q => q.State == QueueItemState.Pending);
+                status.Text = waitingCount > 0 ? Loc.F("status.queued_ready", waitingCount) : Loc.T("status.ready");
                 status.ForeColor = Theme.Accent;
                 percentLabel.Text = "";
             }
@@ -1706,7 +1725,10 @@ namespace YTDownload
                     changed = true;
                 }
             }
-            if (changed && queueView != null) queueView.Invalidate();
+            if (changed) {
+                if (queueView != null) queueView.Invalidate();
+                SaveQueueState();
+            }
         }
 
         void SyncQueueLayout()
@@ -1747,6 +1769,7 @@ namespace YTDownload
         void ClearNonActiveQueueItems()
         {
             downloadQueue.RemoveAll(q => q.State != QueueItemState.Downloading);
+            SaveQueueState();
             SyncQueueLayout();
             if (cancellation == null && !downloadQueue.Any(q => q.State == QueueItemState.Pending)) {
                 status.Text = Loc.T("status.ready");
@@ -1760,6 +1783,7 @@ namespace YTDownload
             var opts = new[] { Loc.T("q.best"), Loc.T("q.1080"), Loc.T("q.720"), Loc.T("q.480"), Loc.T("q.audio") };
             DarkMenuPopup.Show(queueView, anchorRect, opts, item.QualityIndex, delegate(int picked) {
                 item.QualityIndex = Math.Max(0, Math.Min(4, picked));
+                SaveQueueState();
                 queueView.Invalidate();
             });
         }
@@ -1781,6 +1805,7 @@ namespace YTDownload
             string picked = PickFolderDialog(item.Folder);
             if (!String.IsNullOrWhiteSpace(picked)) {
                 item.Folder = picked;
+                SaveQueueState();
                 queueView.Invalidate();
             }
         }
@@ -1795,6 +1820,7 @@ namespace YTDownload
                 return;
             }
             downloadQueue.Remove(item);
+            SaveQueueState();
             SyncQueueLayout();
         }
 
@@ -1857,6 +1883,7 @@ namespace YTDownload
             } catch (Exception ex) { Report(ex.Message); return; }
 
             RemoveOrClearLinkRow(row);
+            SaveQueueState();
             SyncQueueLayout();
             if (cancellation == null) {
                 int waiting = downloadQueue.Count(q => q.State == QueueItemState.Pending);
@@ -1883,6 +1910,7 @@ namespace YTDownload
             }
             if (added.Count > 0) {
                 ClearAllLinks();
+                SaveQueueState();
                 SyncQueueLayout();
             }
             return added;
@@ -1967,6 +1995,7 @@ namespace YTDownload
                     activeQueueItem = next;
                     next.State = QueueItemState.Downloading;
                     next.ProgressPercent = -1;
+                    SaveQueueState();
                     SyncQueueLayout();
 
                     var itemReq = new DownloadRequest {
@@ -2001,8 +2030,10 @@ namespace YTDownload
                             completedThisSession++;
                         } catch (OperationCanceledException) {
                             if (cancellation.IsCancellationRequested) {
-                                next.State = QueueItemState.Cancelled;
+                                next.State = QueueItemState.Pending;
+                                next.ProgressPercent = -1;
                                 abortedAll = true;
+                                SaveQueueState();
                                 break;
                             } else {
                                 // Only this single item was skipped via its × button
@@ -2019,6 +2050,7 @@ namespace YTDownload
                         }
                     }
                     currentItemCts = null;
+                    SaveQueueState();
                     SyncQueueLayout();
                 }
 
@@ -2356,6 +2388,150 @@ namespace YTDownload
                 var settings = new JavaScriptSerializer().Deserialize<Settings>(File.ReadAllText(settingsPath));
                 ApplySettings(settings);
             } catch { }
+        }
+
+        internal static string SerializeQueueEntries(IList<QueuedDownloadItem> source)
+        {
+            var list = new List<SavedQueueEntry>();
+            if (source != null) {
+                for (int i = 0; i < source.Count; i++) {
+                    var q = source[i];
+                    if (q == null || String.IsNullOrWhiteSpace(q.Url)) continue;
+                    list.Add(new SavedQueueEntry {
+                        Id = String.IsNullOrWhiteSpace(q.Id) ? Guid.NewGuid().ToString("N") : q.Id,
+                        Url = q.Url,
+                        DisplayTitle = q.DisplayTitle ?? "",
+                        Folder = q.Folder ?? "",
+                        QualityIndex = q.QualityIndex,
+                        VideoFormat = (int)q.VideoFormat,
+                        AudioFormat = (int)q.AudioFormat,
+                        NoAudio = q.NoAudio,
+                        ForResolve = q.ForResolve,
+                        Compression = (int)q.Compression,
+                        ChannelScope = (int)q.ChannelScope,
+                        CustomName = q.CustomName ?? "",
+                        ReplaceTitle = q.ReplaceTitle,
+                        State = (int)q.State,
+                        SavedFile = q.SavedFile ?? "",
+                        ErrorText = q.ErrorText ?? ""
+                    });
+                }
+            }
+            var ser = new JavaScriptSerializer { MaxJsonLength = 16 * 1024 * 1024 };
+            return ser.Serialize(list);
+        }
+
+        internal static List<QueuedDownloadItem> DeserializeQueueEntries(string rawJson, string fallbackFolder)
+        {
+            var restored = new List<QueuedDownloadItem>();
+            if (String.IsNullOrWhiteSpace(rawJson)) return restored;
+            var ser = new JavaScriptSerializer { MaxJsonLength = 16 * 1024 * 1024 };
+            var entries = ser.Deserialize<List<SavedQueueEntry>>(rawJson);
+            if (entries == null) return restored;
+
+            var knownFormats = new[] {
+                ExportFormat.Mp4H264, ExportFormat.Mp4Hevc, ExportFormat.MkvCopy,
+                ExportFormat.MovProRes, ExportFormat.MovDnxhr, ExportFormat.WebmVp9,
+                ExportFormat.Mp3, ExportFormat.M4a, ExportFormat.Flac, ExportFormat.Wav
+            };
+
+            for (int i = 0; i < entries.Count; i++) {
+                var e = entries[i];
+                if (e == null || String.IsNullOrWhiteSpace(e.Url)) continue;
+                var vidFmt = Array.IndexOf(knownFormats, (ExportFormat)e.VideoFormat) >= 0 ? (ExportFormat)e.VideoFormat : ExportFormat.Mp4H264;
+                var audFmt = Array.IndexOf(AudioFormatOrder, (ExportFormat)e.AudioFormat) >= 0 ? (ExportFormat)e.AudioFormat : ExportFormat.Mp3;
+                var cmp = e.Compression == 0 ? CompressionMode.None
+                    : (Array.IndexOf(CompressionPresetOrder, (CompressionMode)e.Compression) >= 0 ? (CompressionMode)e.Compression : CompressionMode.None);
+                var scope = (e.ChannelScope >= 0 && e.ChannelScope <= 3) ? (ChannelTabScope)e.ChannelScope : ChannelTabScope.VideosOnly;
+
+                QueueItemState st;
+                if (e.State == (int)QueueItemState.Completed) st = QueueItemState.Completed;
+                else if (e.State == (int)QueueItemState.Failed) st = QueueItemState.Failed;
+                else if (e.State == (int)QueueItemState.Cancelled) st = QueueItemState.Cancelled;
+                else st = QueueItemState.Pending; // Both Pending (0) and interrupted Downloading (1) resume as Pending
+
+                restored.Add(new QueuedDownloadItem {
+                    Id = String.IsNullOrWhiteSpace(e.Id) ? Guid.NewGuid().ToString("N") : e.Id,
+                    Url = e.Url.Trim(),
+                    DisplayTitle = e.DisplayTitle ?? "",
+                    Folder = String.IsNullOrWhiteSpace(e.Folder) ? fallbackFolder : e.Folder,
+                    QualityIndex = Math.Max(0, Math.Min(4, e.QualityIndex)),
+                    VideoFormat = vidFmt,
+                    AudioFormat = audFmt,
+                    NoAudio = e.NoAudio,
+                    ForResolve = e.ForResolve,
+                    Compression = cmp,
+                    ChannelScope = scope,
+                    CustomName = e.CustomName ?? "",
+                    ReplaceTitle = e.ReplaceTitle,
+                    State = st,
+                    ProgressPercent = st == QueueItemState.Completed ? 100 : -1,
+                    SavedFile = e.SavedFile ?? "",
+                    ErrorText = e.ErrorText ?? ""
+                });
+            }
+            return restored;
+        }
+
+        void SaveQueueState()
+        {
+            if (!persistSettings) return;
+            try {
+                string payload = SerializeQueueEntries(downloadQueue);
+                lock (queueSaveLock) {
+                    string tmp = queuePath + ".tmp";
+                    File.WriteAllText(tmp, payload, new UTF8Encoding(false));
+                    File.Copy(tmp, queuePath, true);
+                    try { File.Delete(tmp); } catch { }
+                }
+            } catch { }
+        }
+
+        void LoadQueueState()
+        {
+            if (!persistSettings) return;
+            try {
+                if (!File.Exists(queuePath)) return;
+                string raw = File.ReadAllText(queuePath, Encoding.UTF8);
+                var restored = DeserializeQueueEntries(raw, home);
+                downloadQueue.Clear();
+                downloadQueue.AddRange(restored);
+
+                var missingTitlePreviews = new List<LinkPreviewItem>();
+                for (int i = 0; i < downloadQueue.Count; i++) {
+                    var q = downloadQueue[i];
+                    if (String.IsNullOrWhiteSpace(q.DisplayTitle)) {
+                        var ph = LinkPreviewService.GetOrCreatePlaceholder(q.Url, q.ChannelScope);
+                        if (ph != null && !ph.Loaded && !ph.Scanning && missingTitlePreviews.Count < 16)
+                            missingTitlePreviews.Add(ph);
+                    }
+                }
+                if (missingTitlePreviews.Count > 0) {
+                    LinkPreviewService.FetchBatchAsync(missingTitlePreviews, CancellationToken.None, delegate {
+                        Ui(delegate { if (!IsDisposed) SyncQueueTitlesFromPreviews(); });
+                    });
+                }
+            } catch { }
+        }
+
+        public sealed class SavedQueueEntry
+        {
+            public string Id { get; set; }
+            public string Url { get; set; }
+            public string DisplayTitle { get; set; }
+            public string Folder { get; set; }
+            public int QualityIndex { get; set; }
+            public int VideoFormat { get; set; }
+            public int AudioFormat { get; set; }
+            public bool NoAudio { get; set; }
+            public bool ForResolve { get; set; }
+            public int Compression { get; set; }
+            public int ChannelScope { get; set; }
+            public string CustomName { get; set; }
+            public bool ReplaceTitle { get; set; }
+            public int State { get; set; }
+            public string SavedFile { get; set; }
+            public string ErrorText { get; set; }
         }
 
         public sealed class Settings

@@ -44,7 +44,9 @@ namespace YTDownload
 
             var aiCompress = Engine.ConversionArguments("in.mkv", "out.mp4", ExportFormat.Mp4Hevc, false, false,
                 CompressionMode.AiVision480p, GpuEncoderKind.None, sampleMedia);
-            Require(aiCompress.Contains("libx265") && aiCompress.Contains("4") && aiCompress.Any(a => a.Contains("min(480,")), "AI Vision 480p caps FPS and resolution");
+            Require(aiCompress.Contains("libx265") && aiCompress.Contains("4") && aiCompress.Any(a => a.Contains("min(480,")) &&
+                aiCompress.Contains("-aac_coder") && aiCompress.Contains("fast") && aiCompress.Contains("48000"),
+                "AI Vision 480p caps FPS/resolution and enforces fast 48 kHz AAC encoder without twoloop hang");
             Require(Engine.ApplyChannelTabScope(new Uri("https://www.youtube.com/@BlenderOfficial"), ChannelTabScope.VideosOnly) == "https://www.youtube.com/@BlenderOfficial/videos",
                 "Channel default scope targets /videos");
 
@@ -94,7 +96,18 @@ namespace YTDownload
                 linkRows.Count == 1 && linkRows[0].Input.Text == "",
                 "Queue isolates per-link custom folder and custom quality (4K video + MP3 audio)");
 
-            return new { CoreChecksPassed = 7 };
+            queued[0].State = QueueItemState.Downloading;
+            queued[0].DisplayTitle = "Test Crash Recovery";
+            string savedQueueJson = SerializeQueueEntries(queued);
+            var restoredQueue = DeserializeQueueEntries(savedQueueJson, home);
+            Require(restoredQueue.Count == 2 &&
+                restoredQueue[0].State == QueueItemState.Pending &&
+                restoredQueue[0].DisplayTitle == "Test Crash Recovery" &&
+                restoredQueue[0].Folder == dirA &&
+                restoredQueue[1].QualityIndex == 4 && restoredQueue[1].Folder == dirB,
+                "Queue persistence restores interrupted Downloading items as Pending without data loss");
+
+            return new { CoreChecksPassed = 8 };
         }
 
         static void Require(bool condition, string message)

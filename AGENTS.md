@@ -1,6 +1,6 @@
 # AGENTS.md — AI Agent & Developer Architecture Guide
 
-This document provides a concise, machine-friendly blueprint of **YTDownload 3.1** so AI coding agents and contributors can navigate, modify, build, and verify both native desktop editions without guesswork.
+This document provides a concise, machine-friendly blueprint of **YTDownload 3.2** so AI coding agents and contributors can navigate, modify, build, and verify both native desktop editions without guesswork.
 
 ## 1. Product Philosophy
 - **Zero clutter, zero setup:** A clean, standalone portable desktop video, playlist & full-channel downloader with bundled media tools (`yt-dlp`, `ffmpeg`, `ffprobe`, `deno`) and zero runtime dependencies for end users.
@@ -48,8 +48,8 @@ YTDownload/
    - Editor controls stay **unlocked while downloading**: users can paste new links, switch folders, or enqueue items mid-download without interrupting active transfers.
    - Every input row (`LinkRow` / `LinkRowView`) and queued item exposes **3 compact per-link controls**: custom **Quality** (`Auto`, `4K`, `1080p`, `720p`, `480p`, `Audio` — automatically switching between video and audio export formats), custom **Save Folder**, and **`+ Queue` / Remove (Skip)**.
 5. **2,000-Video Bulk Reliability:**
-   - Multi-video playlists and channels save into `<Save Location>/<Channel or Playlist Name>/` and record completed video IDs + mode signatures in `.ytdownload-done.txt` for instant auto-resume.
-   - 2-stage Producer/Consumer queue downloads Video `N+1` while FFmpeg GPU/CPU compresses Video `N`.
+   - Multi-video playlists and channels save into `<Save Location>/<Channel or Playlist Name>/`, record completed video IDs + mode signatures in `.ytdownload-done.txt` for instant auto-resume, and persist the entire queue across restarts in `queue.json` (`--autostart-queue` supported).
+   - 2-stage Producer/Consumer queue downloads Video `N+1` while FFmpeg GPU/CPU compresses Video `N` using `-aac_coder fast` (48 kHz) and a 300-second process stall watchdog so digital-silence streams can never hang overnight batches.
 6. **Export Formats, Toggles, Naming & Localization:**
    - 10 formats (`MP4 H.264`, `MP4 HEVC`, `MKV`, `MOV ProRes 422`, `MOV DNxHR HQX`, `WebM VP9`, `MP3`, `M4A`, `FLAC`, `WAV`), `No audio` + `Resolve` toggles, empty-by-default `FILE NAMING` + `Replace title` (`01, 02, 03…`), and 8 languages (`en` default, `uk`, `ko`, `es`, `de`, `fr`, `ja`, `zh`; no `ru`).
 

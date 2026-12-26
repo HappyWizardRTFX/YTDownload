@@ -17,6 +17,25 @@ struct AppSettings: Codable {
     var version: Int = 8
 }
 
+struct SavedQueueEntry: Codable {
+    var id: String
+    var url: String
+    var displayTitle: String
+    var folder: String
+    var qualityIndex: Int
+    var videoFormat: Int
+    var audioFormat: Int
+    var noAudio: Bool
+    var forResolve: Bool
+    var compression: Int
+    var channelScope: Int
+    var customName: String
+    var replaceTitle: Bool
+    var state: Int
+    var savedFile: String?
+    var errorText: String
+}
+
 final class LinkRowView: FlippedView {
     let badge = PillBadgeView()
     let input = StudioInputBox(frame: .zero)
@@ -255,7 +274,9 @@ final class MainWindowController: NSObject, NSWindowDelegate {
     private let footerRight = NSTextField(labelWithString: "")
 
     private let persistSettings: Bool
+    private let autoStartQueue: Bool
     private let settingsURL: URL
+    private let queueURL: URL
     private var savedVideoFormat: ExportFormat = .mp4H264
     private var savedAudioFormat: ExportFormat = .mp3
     private var savedNoAudio = true
@@ -279,9 +300,11 @@ final class MainWindowController: NSObject, NSWindowDelegate {
     private var hasLogActivity = false
     private var lastSavedFile: String?
 
-    init(persistSettings: Bool = true) {
+    init(persistSettings: Bool = true, autoStartQueue: Bool = false) {
         self.persistSettings = persistSettings
+        self.autoStartQueue = autoStartQueue
         self.settingsURL = ToolPaths.appSupportDir.appendingPathComponent("settings.json")
+        self.queueURL = ToolPaths.appSupportDir.appendingPathComponent("queue.json")
 
         let rect = NSRect(x: 0, y: 0, width: 968, height: 1026)
         window = NSWindow(
@@ -303,8 +326,26 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         window.contentView = root
 
         buildControls()
-        if persistSettings { loadSettings() } else { applySettings(AppSettings()) }
+        if persistSettings {
+            loadSettings()
+            loadQueueState()
+        } else {
+            applySettings(AppSettings())
+        }
         refreshLinksSummary()
+        syncQueueState()
+        let waiting = downloadQueue.filter { $0.state == .pending }.count
+        if waiting > 0 {
+            statusLabel.stringValue = Loc.f("status.queued_ready", waiting)
+            statusLabel.textColor = Theme.accent
+        }
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        if persistSettings {
+            saveSettings()
+            saveQueueState()
+        }
     }
 
     private static func styleSection(_ lbl: NSTextField) {
@@ -320,7 +361,7 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         titleLabel.textColor = Theme.textPrimary
 
         versionPill.font = .boldSystemFont(ofSize: 10.5)
-        versionPill.setStyle(text: "v3.1", fill: Theme.softAccentBg, border: Theme.softAccentBorder, textCol: Theme.accent)
+        versionPill.setStyle(text: "v3.2", fill: Theme.softAccentBg, border: Theme.softAccentBorder, textCol: Theme.accent)
 
         subtitleLabel.font = .systemFont(ofSize: 12.5)
         subtitleLabel.textColor = Theme.textSecondary
@@ -539,6 +580,7 @@ final class MainWindowController: NSObject, NSWindowDelegate {
             let opts = [Loc.t("q.best"), Loc.t("q.1080"), Loc.t("q.720"), Loc.t("q.480"), Loc.t("q.audio")]
             StudioPopupMenuHelper.show(options: opts, selectedIndex: item.qualityIndex, in: self.queueListView, anchorRect: rect) { picked in
                 item.qualityIndex = max(0, min(4, picked))
+                self.saveQueueState()
                 self.queueListView.needsDisplay = true
             }
         }
@@ -555,6 +597,7 @@ final class MainWindowController: NSObject, NSWindowDelegate {
             guard item.state == .pending else { return }
             if let picked = self.pickFolderModal(initialPath: item.folder), !picked.isEmpty {
                 item.folder = picked
+                self.saveQueueState()
                 self.queueListView.needsDisplay = true
             }
         }
@@ -565,6 +608,7 @@ final class MainWindowController: NSObject, NSWindowDelegate {
                 return
             }
             self.downloadQueue.removeAll { $0 === item }
+            self.saveQueueState()
             self.syncQueueState()
         }
 
@@ -741,7 +785,8 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         for r in linkRows { r.applyLanguage() }
         if !hasLogActivity {
             logTextView.string = Loc.t("log.welcome")
-            statusLabel.stringValue = Loc.t("status.ready")
+            let waiting = downloadQueue.filter { $0.state == .pending }.count
+            statusLabel.stringValue = waiting > 0 ? Loc.f("status.queued_ready", waiting) : Loc.t("status.ready")
             statusLabel.textColor = Theme.accent
             percentLabel.stringValue = ""
         }
@@ -797,6 +842,12 @@ final class MainWindowController: NSObject, NSWindowDelegate {
                 self.engineUpdate = info
                 self.refreshUpdateButton()
                 self.layoutUI()
+            }
+        }
+        if autoStartQueue && downloadQueue.contains(where: { $0.state == .pending }) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
+                guard let self = self, self.activeQueueToken == nil && !self.isUpdatingEngine else { return }
+                self.startOrResumeQueue()
             }
         }
     }
@@ -1035,7 +1086,10 @@ final class MainWindowController: NSObject, NSWindowDelegate {
                 changed = true
             }
         }
-        if changed { queueListView.needsDisplay = true }
+        if changed {
+            queueListView.needsDisplay = true
+            saveQueueState()
+        }
     }
 
     private func syncQueueState() {
@@ -1055,6 +1109,7 @@ final class MainWindowController: NSObject, NSWindowDelegate {
 
     private func clearNonActiveQueueItems() {
         downloadQueue.removeAll { $0.state != .downloading }
+        saveQueueState()
         syncQueueState()
         if activeQueueToken == nil && !downloadQueue.contains(where: { $0.state == .pending }) {
             statusLabel.stringValue = Loc.t("status.ready")
@@ -1122,6 +1177,7 @@ final class MainWindowController: NSObject, NSWindowDelegate {
             appendLog(Loc.f("log.queued_added", Loc.shortQualityLabel(item.qualityIndex), item.folder, item.url))
         }
         removeOrClearRow(row)
+        saveQueueState()
         syncQueueState()
         if activeQueueToken == nil {
             let waiting = downloadQueue.filter { $0.state == .pending }.count
@@ -1147,6 +1203,7 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         }
         if !added.isEmpty {
             clearAllLinks()
+            saveQueueState()
             syncQueueState()
         }
         return added
@@ -1443,6 +1500,7 @@ final class MainWindowController: NSObject, NSWindowDelegate {
                     if let n = nextItem {
                         n.state = .downloading
                         n.progressPercent = -1
+                        self.saveQueueState()
                         self.syncQueueState()
                     }
                 }
@@ -1494,13 +1552,20 @@ final class MainWindowController: NSObject, NSWindowDelegate {
                         current.progressPercent = 100
                         completedCount += 1
                         self.currentItemToken = nil
+                        self.saveQueueState()
                         self.syncQueueState()
                     }
                 } catch is CancellationError {
                     DispatchQueue.main.sync {
-                        current.state = .cancelled
+                        if masterToken.isCancelled {
+                            current.state = .pending
+                            current.progressPercent = -1
+                            abortedAll = true
+                        } else {
+                            current.state = .cancelled
+                        }
                         self.currentItemToken = nil
-                        if masterToken.isCancelled { abortedAll = true }
+                        self.saveQueueState()
                         self.syncQueueState()
                     }
                     if abortedAll { break }
@@ -1511,6 +1576,7 @@ final class MainWindowController: NSObject, NSWindowDelegate {
                         failedCount += 1
                         self.currentItemToken = nil
                         self.appendLog(Loc.t("log.error_prefix") + error.localizedDescription)
+                        self.saveQueueState()
                         self.syncQueueState()
                     }
                 }
@@ -1632,6 +1698,106 @@ final class MainWindowController: NSObject, NSWindowDelegate {
             return
         }
         applySettings(decoded)
+    }
+
+    static func stateToInt(_ st: QueueItemState) -> Int {
+        switch st {
+        case .pending: return 0
+        case .downloading: return 1
+        case .completed: return 2
+        case .failed: return 3
+        case .cancelled: return 4
+        }
+    }
+
+    static func intToRestoredState(_ raw: Int) -> QueueItemState {
+        switch raw {
+        case 2: return .completed
+        case 3: return .failed
+        case 4: return .cancelled
+        default: return .pending // Both pending (0) and interrupted downloading (1) resume as pending
+        }
+    }
+
+    static func serializeQueueEntries(_ list: [QueuedDownloadItem]) throws -> Data {
+        let entries: [SavedQueueEntry] = list.compactMap { q in
+            let u = q.url.trimmingCharacters(in: .whitespacesAndNewlines)
+            if u.isEmpty { return nil }
+            return SavedQueueEntry(
+                id: q.id.isEmpty ? UUID().uuidString : q.id,
+                url: u,
+                displayTitle: q.displayTitle,
+                folder: q.folder,
+                qualityIndex: q.qualityIndex,
+                videoFormat: q.videoFormat.rawValue,
+                audioFormat: q.audioFormat.rawValue,
+                noAudio: q.noAudio,
+                forResolve: q.forResolve,
+                compression: q.compression.rawValue,
+                channelScope: q.channelScope.rawValue,
+                customName: q.customName,
+                replaceTitle: q.replaceTitle,
+                state: stateToInt(q.state),
+                savedFile: q.savedFile,
+                errorText: q.errorText
+            )
+        }
+        return try JSONEncoder().encode(entries)
+    }
+
+    static func deserializeQueueEntries(_ data: Data, fallbackFolder: String) throws -> [QueuedDownloadItem] {
+        let entries = try JSONDecoder().decode([SavedQueueEntry].self, from: data)
+        var out: [QueuedDownloadItem] = []
+        for e in entries {
+            let u = e.url.trimmingCharacters(in: .whitespacesAndNewlines)
+            if u.isEmpty { continue }
+            let st = intToRestoredState(e.state)
+            let item = QueuedDownloadItem(
+                id: e.id.isEmpty ? UUID().uuidString : e.id,
+                url: u,
+                displayTitle: e.displayTitle,
+                folder: e.folder.isEmpty ? fallbackFolder : e.folder,
+                qualityIndex: max(0, min(4, e.qualityIndex)),
+                videoFormat: ExportFormat(rawValue: e.videoFormat) ?? .mp4H264,
+                audioFormat: ExportFormat(rawValue: e.audioFormat) ?? .mp3,
+                noAudio: e.noAudio,
+                forResolve: e.forResolve,
+                compression: CompressionMode(rawValue: e.compression) ?? .none,
+                channelScope: ChannelTabScope(rawValue: max(0, min(3, e.channelScope))) ?? .videosOnly,
+                customName: e.customName,
+                replaceTitle: e.replaceTitle,
+                state: st
+            )
+            item.progressPercent = (st == .completed) ? 100 : -1
+            item.savedFile = e.savedFile
+            item.errorText = e.errorText
+            out.append(item)
+        }
+        return out
+    }
+
+    private func saveQueueState() {
+        guard persistSettings else { return }
+        if let data = try? Self.serializeQueueEntries(downloadQueue) {
+            try? data.write(to: queueURL, options: .atomic)
+        }
+    }
+
+    private func loadQueueState() {
+        guard persistSettings,
+              let data = try? Data(contentsOf: queueURL),
+              let restored = try? Self.deserializeQueueEntries(data, fallbackFolder: ToolPaths.defaultDownloadsDir) else {
+            return
+        }
+        downloadQueue = restored
+        let missing = restored.filter { $0.displayTitle.isEmpty }.prefix(16).map {
+            PreviewService.placeholder(for: $0.url, channelScope: $0.channelScope)
+        }
+        if !missing.isEmpty {
+            PreviewService.fetchBatch(Array(missing)) { [weak self] in
+                self?.syncQueueTitlesFromPreviews()
+            }
+        }
     }
 
     func applySettings(_ s: AppSettings) {
@@ -1764,7 +1930,9 @@ final class MainWindowController: NSObject, NSWindowDelegate {
             source: "in.mkv", destination: "out.mp4", format: .mp4Hevc, noAudio: false, forResolve: false,
             compression: .aiVision480p, gpu: .none, media: media4k, hasZscale: false
         )
-        try require(aiArgs.contains("libx265") && aiArgs.contains("4") && aiArgs.contains(where: { $0.contains("min(480,") }), "AI Vision 480p caps FPS and resolution")
+        try require(aiArgs.contains("libx265") && aiArgs.contains("4") && aiArgs.contains(where: { $0.contains("min(480,") }) &&
+            aiArgs.contains("-aac_coder") && aiArgs.contains("fast") && aiArgs.contains("48000"),
+            "AI Vision 480p caps FPS/resolution and enforces fast 48 kHz AAC encoder")
 
         // 4. Settings v8 serialization round-trip
         savedCompressEnabled = true
@@ -1797,7 +1965,20 @@ final class MainWindowController: NSObject, NSWindowDelegate {
             "Queue isolates per-link custom folder and custom quality (4K video + MP3 audio)"
         )
 
-        return ["CoreChecksPassed": 5]
+        queued[0].state = .downloading
+        queued[0].displayTitle = "Test Crash Recovery"
+        let qData = try Self.serializeQueueEntries(queued)
+        let restoredQ = try Self.deserializeQueueEntries(qData, fallbackFolder: ToolPaths.defaultDownloadsDir)
+        try require(
+            restoredQ.count == 2 &&
+            restoredQ[0].state == .pending &&
+            restoredQ[0].displayTitle == "Test Crash Recovery" &&
+            restoredQ[0].folder == dirA &&
+            restoredQ[1].qualityIndex == 4 && restoredQ[1].folder == dirB,
+            "Queue persistence restores interrupted Downloading items as Pending without data loss"
+        )
+
+        return ["CoreChecksPassed": 6]
     }
 }
 
@@ -1829,7 +2010,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var controller: MainWindowController?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        let controller = MainWindowController(persistSettings: true)
+        let autoStart = CommandLine.arguments.contains("--autostart-queue")
+        let controller = MainWindowController(persistSettings: true, autoStartQueue: autoStart)
         self.controller = controller
         controller.window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)

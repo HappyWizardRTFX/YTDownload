@@ -1181,7 +1181,7 @@ namespace YTDownload
                     }
                 };
 
-                try { Runner.Run(downloader, downloadArgs, onDownloadOutput, log, token); }
+                try { Runner.Run(downloader, downloadArgs, onDownloadOutput, log, token, 300000); }
                 catch (ToolExitException ex) {
                     if (IsAudio(request.Format) || !Regex.IsMatch(ex.Message,
                         @"downloaded file is empty|did not get any data blocks|HTTP Error (403|404)\b", RegexOptions.IgnoreCase)) throw;
@@ -1190,7 +1190,7 @@ namespace YTDownload
                     source = null;
                     downloadArgs[downloadArgs.IndexOf("--output") + 1] = Path.Combine(scratch, "retry.%(ext)s");
                     downloadArgs.Insert(0, "--check-formats");
-                    Runner.Run(downloader, downloadArgs, onDownloadOutput, log, token);
+                    Runner.Run(downloader, downloadArgs, onDownloadOutput, log, token, 300000);
                 }
 
                 token.ThrowIfCancellationRequested();
@@ -1223,7 +1223,6 @@ namespace YTDownload
         string FinalizeRawVideo(DownloadRequest request, RawVideoJob job, string folder,
             SequenceCounter seq, Action<string, int> reportProgress, CancellationToken token)
         {
-            bool preserveSource = false;
             try
             {
                 var media = Probe(job.SourcePath, token);
@@ -1234,9 +1233,8 @@ namespace YTDownload
                     Verify(converted, request.Format, request.NoAudio, media, token);
                 } catch (OperationCanceledException) { throw; }
                 catch (Exception ex) {
-                    preserveSource = true;
                     try { if (File.Exists(converted)) File.Delete(converted); } catch { }
-                    string message = Loc.F("err.convert_failed", job.SourcePath, ex.Message);
+                    string message = ex.Message;
                     if (CanSkipVideo(ex)) throw new InvalidDataException(message, ex);
                     throw new IOException(message, ex);
                 }
@@ -1263,10 +1261,8 @@ namespace YTDownload
             }
             finally
             {
-                if (!preserveSource) {
-                    try { Directory.Delete(job.ScratchDir, true); }
-                    catch (Exception ex) { log(Loc.F("eng.temp_cleanup_err", job.ScratchDir, ex.Message)); }
-                }
+                try { if (Directory.Exists(job.ScratchDir)) Directory.Delete(job.ScratchDir, true); }
+                catch (Exception ex) { log(Loc.F("eng.temp_cleanup_err", job.ScratchDir, ex.Message)); }
             }
         }
 
@@ -1343,7 +1339,7 @@ namespace YTDownload
                         args.AddRange(new[] { "-c:a", "libmp3lame", "-b:a", "320k", "-id3v2_version", "3" });
                         break;
                     case ExportFormat.M4a:
-                        args.AddRange(new[] { "-c:a", "aac", "-b:a", "320k", "-movflags", "+faststart" });
+                        args.AddRange(new[] { "-c:a", "aac", "-aac_coder", "fast", "-b:a", "320k", "-movflags", "+faststart" });
                         break;
                     case ExportFormat.Flac:
                         args.AddRange(new[] { "-c:a", "flac" });
@@ -1390,10 +1386,10 @@ namespace YTDownload
 
                     if (keepAudio) {
                         if (SizeEstimator.IsAiVision(compression)) {
-                            args.AddRange(new[] { "-map", "0:a:0", "-c:a", "aac", "-b:a", "48k", "-ar", "24000", "-ac", "1" });
+                            args.AddRange(new[] { "-map", "0:a:0", "-c:a", "aac", "-aac_coder", "fast", "-b:a", "64k", "-ar", "48000", "-ac", "1" });
                         } else {
                             string audBr = (compression == CompressionMode.Light || compression == CompressionMode.Balanced) ? "128k" : "96k";
-                            args.AddRange(new[] { "-map", "0:a:0", "-c:a", "aac", "-b:a", audBr, "-ar", "48000", "-ac", "2" });
+                            args.AddRange(new[] { "-map", "0:a:0", "-c:a", "aac", "-aac_coder", "fast", "-b:a", audBr, "-ar", "48000", "-ac", "2" });
                         }
                     } else args.Add("-an");
                 }
@@ -1415,7 +1411,7 @@ namespace YTDownload
                     args.AddRange(new[] { "-c:v", "copy", "-tag:v", format == ExportFormat.Mp4Hevc ? "hvc1" : "avc1", "-movflags", "+faststart" });
                     if (keepAudio) {
                         if (media.AudioCodec == "aac") args.AddRange(new[] { "-map", "0:a:0", "-c:a", "copy" });
-                        else args.AddRange(new[] { "-map", "0:a:0", "-c:a", "aac", "-b:a", "320k", "-ar", "48000", "-ac", "2" });
+                        else args.AddRange(new[] { "-map", "0:a:0", "-c:a", "aac", "-aac_coder", "fast", "-b:a", "320k", "-ar", "48000", "-ac", "2" });
                     } else args.Add("-an");
                 } else if (format == ExportFormat.WebmVp9) {
                     bool canCopyVp9 = media.VideoCodec == "vp9" && !media.Hdr;
@@ -1458,8 +1454,8 @@ namespace YTDownload
                     }
 
                     if (keepAudio) {
-                        args.AddRange(new[] { "-map", "0:a:0", "-c:a", mov ? "pcm_s24le" : "aac", "-ar", "48000", "-ac", "2" });
-                        if (!mov) args.AddRange(new[] { "-b:a", "320k" });
+                        if (mov) args.AddRange(new[] { "-map", "0:a:0", "-c:a", "pcm_s24le", "-ar", "48000", "-ac", "2" });
+                        else args.AddRange(new[] { "-map", "0:a:0", "-c:a", "aac", "-aac_coder", "fast", "-b:a", "320k", "-ar", "48000", "-ac", "2" });
                     } else args.Add("-an");
                 }
             }
@@ -1603,15 +1599,16 @@ namespace YTDownload
             };
 
             string ffmpegExe = Path.Combine(tools, "ffmpeg.exe");
+            const int ConvertStallTimeoutMs = 300000;
             try {
                 Runner.Run(ffmpegExe, ConversionArguments(source, destination, format, noAudio, forResolve, compression, gpu, media),
-                    onProgressLine, log, token);
+                    onProgressLine, log, token, ConvertStallTimeoutMs);
             } catch (ToolExitException) {
                 if (gpu == GpuEncoderKind.None) throw;
                 log(Loc.T("eng.gpu_fallback"));
                 try { if (File.Exists(destination)) File.Delete(destination); } catch { }
                 Runner.Run(ffmpegExe, ConversionArguments(source, destination, format, noAudio, forResolve, compression, GpuEncoderKind.None, media),
-                    onProgressLine, log, token);
+                    onProgressLine, log, token, ConvertStallTimeoutMs);
             }
         }
 
@@ -1760,10 +1757,24 @@ namespace YTDownload
             return b.Append('\\', slashes * 2).Append('"').ToString();
         }
 
-        public static string Run(string executable, IEnumerable<string> args, Action<string> stdout, Action<string> stderr, CancellationToken token)
+        static void KillProcessTree(Process process, ProcessJob job, bool assigned)
+        {
+            try {
+                if (assigned) job.Kill();
+                else if (!process.HasExited) {
+                    using (var killer = Process.Start(new ProcessStartInfo("taskkill.exe", "/PID " + process.Id + " /T /F") {
+                        UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true
+                    })) { killer.WaitForExit(5000); }
+                }
+            } catch { }
+        }
+
+        public static string Run(string executable, IEnumerable<string> args, Action<string> stdout, Action<string> stderr, CancellationToken token, int stallTimeoutMs = 0)
         {
             token.ThrowIfCancellationRequested();
             var result = new StringBuilder(); var errors = new Queue<string>();
+            long lastActivityTicks = DateTime.UtcNow.Ticks;
+            bool stalled = false;
             var psi = new ProcessStartInfo(executable, String.Join(" ", args.Select(Quote))) {
                 UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true,
                 StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8,
@@ -1774,19 +1785,11 @@ namespace YTDownload
             using (var job = new ProcessJob()) {
                 process.Start();
                 bool assigned = job.Assign(process);
-                using (token.Register(delegate {
-                    try {
-                        if (assigned) job.Kill();
-                        else if (!process.HasExited) {
-                            using (var killer = Process.Start(new ProcessStartInfo("taskkill.exe", "/PID " + process.Id + " /T /F") {
-                                UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true
-                            })) { killer.WaitForExit(5000); }
-                        }
-                    } catch { }
-                })) {
+                using (token.Register(delegate { KillProcessTree(process, job, assigned); })) {
                     var outputTask = Task.Run(delegate {
                         string line;
                         while ((line = process.StandardOutput.ReadLine()) != null) {
+                            Interlocked.Exchange(ref lastActivityTicks, DateTime.UtcNow.Ticks);
                             if (stdout != null) stdout(line);
                             else { if (result.Length > 32 * 1024 * 1024) throw new IOException(Loc.T("err.output_large")); result.AppendLine(line); }
                         }
@@ -1794,13 +1797,31 @@ namespace YTDownload
                     var errorTask = Task.Run(delegate {
                         string line;
                         while ((line = process.StandardError.ReadLine()) != null) {
+                            Interlocked.Exchange(ref lastActivityTicks, DateTime.UtcNow.Ticks);
                             errors.Enqueue(line); if (errors.Count > 12) errors.Dequeue();
                             if (stderr != null) stderr(line);
                         }
                     });
-                    try { Task.WaitAll(outputTask, errorTask); process.WaitForExit(); }
+                    try {
+                        var ioTasks = new[] { outputTask, errorTask };
+                        while (!Task.WaitAll(ioTasks, 2000)) {
+                            if (token.IsCancellationRequested) break;
+                            if (stallTimeoutMs > 0) {
+                                long idleMs = (DateTime.UtcNow.Ticks - Interlocked.Read(ref lastActivityTicks)) / TimeSpan.TicksPerMillisecond;
+                                if (idleMs > stallTimeoutMs) {
+                                    stalled = true;
+                                    KillProcessTree(process, job, assigned);
+                                    break;
+                                }
+                            }
+                        }
+                        Task.WaitAll(ioTasks, 5000);
+                        process.WaitForExit(5000);
+                    }
                     catch { job.Kill(); throw; }
                     token.ThrowIfCancellationRequested();
+                    if (stalled)
+                        throw new ToolExitException(Path.GetFileName(executable) + " stalled without progress for " + (stallTimeoutMs / 1000).ToString(CultureInfo.InvariantCulture) + "s.");
                     if (process.ExitCode != 0) throw new ToolExitException(Loc.F("err.tool_exit", Path.GetFileName(executable), String.Join("\r\n", errors)));
                 }
             }
