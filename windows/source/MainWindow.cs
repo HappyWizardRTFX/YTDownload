@@ -410,7 +410,7 @@ namespace YTDownload
             versionPill = new PillBadge {
                 Location = new Point(S(222), S(11)), Font = UiScale.Font(8F, FontStyle.Bold), Height = S(21)
             };
-            versionPill.SetStyle("v3.2", Theme.SoftAccentBg, Theme.SoftAccentBorder, Theme.Accent);
+            versionPill.SetStyle("v3.3", Theme.SoftAccentBg, Theme.SoftAccentBorder, Theme.Accent);
             subtitleLabel = new Label {
                 Font = UiScale.Font(9.5F), ForeColor = Theme.TextSecondary, UseMnemonic = false,
                 Location = new Point(S(60), S(37)), AutoSize = true, BackColor = Theme.Bg
@@ -2452,7 +2452,7 @@ namespace YTDownload
 
                 restored.Add(new QueuedDownloadItem {
                     Id = String.IsNullOrWhiteSpace(e.Id) ? Guid.NewGuid().ToString("N") : e.Id,
-                    Url = e.Url.Trim(),
+                    Url = Engine.NormalizeBilibiliUrlString(e.Url.Trim()),
                     DisplayTitle = e.DisplayTitle ?? "",
                     Folder = String.IsNullOrWhiteSpace(e.Folder) ? fallbackFolder : e.Folder,
                     QualityIndex = Math.Max(0, Math.Min(4, e.QualityIndex)),
@@ -2653,9 +2653,8 @@ namespace YTDownload
                     Font = UiScale.Font(8.8F)
                 };
                 PasteButton.Click += delegate {
-                    try {
-                        if (Clipboard.ContainsText()) Input.PasteNormalized(Clipboard.GetText(), true);
-                    } catch (Exception ex) { owner.Report(ex.Message); }
+                    string clip = TryReadClipboardText();
+                    if (!String.IsNullOrEmpty(clip)) Input.PasteNormalized(clip, true);
                 };
 
                 // Small Button 1: Per-link Quality selector (Auto / 4K / 1080p / 720p / 480p / Audio)
@@ -2734,6 +2733,18 @@ namespace YTDownload
                 CustomQualityIndex = -1;
                 CustomFolder = "";
                 RefreshOverrideVisuals();
+            }
+
+            static string TryReadClipboardText()
+            {
+                for (int attempt = 0; attempt < 4; attempt++) {
+                    try {
+                        return Clipboard.ContainsText() ? Clipboard.GetText() : "";
+                    } catch {
+                        Thread.Sleep(20);
+                    }
+                }
+                return "";
             }
 
             public void RefreshOverrideVisuals()

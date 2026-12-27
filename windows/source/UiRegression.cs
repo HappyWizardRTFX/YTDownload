@@ -16,6 +16,15 @@ namespace YTDownload
             var cyr = Engine.ExtractUrls("дивисьhttps://youtu.be/dQw4w9WgXcQкрутевідео");
             Require(cyr.Urls.Count == 1 && cyr.Urls[0] == "https://youtu.be/dQw4w9WgXcQ", "Surrounding Cyrillic stripped cleanly");
 
+            var bili = Engine.ExtractUrls("https://www.bilibili.com/en/video/BV1to1VY3E39/?spm_id_from=333.1387.collection.video_card.click&p=2");
+            Require(bili.Urls.Count == 1 && bili.Urls[0] == "https://www.bilibili.com/video/BV1to1VY3E39?p=2",
+                "Bilibili international /en/video/ path normalizes to /video/ while preserving ?p= episode index");
+            string vimId, vimHash;
+            Require(Engine.TryExtractVimeoVideoId(new Uri("https://vimeo.com/266717949/ab12cd34"), out vimId, out vimHash) &&
+                vimId == "266717949" && vimHash == "ab12cd34" &&
+                Engine.BuildFallbackVimeoPlayerUrl(vimId, vimHash) == "https://player.vimeo.com/video/266717949?h=ab12cd34&app_id=122963",
+                "Vimeo public and unlisted URLs map to authenticated player.vimeo.com endpoint");
+
             // 2. YouTube watch HTML streamingData parser (4K + 9:16 vertical Shorts).
             string watchHtml = "var ytInitialPlayerResponse = {\"streamingData\":{\"adaptiveFormats\":[" +
                 "{\"itag\":315,\"width\":3840,\"height\":2160,\"fps\":60,\"qualityLabel\":\"2160p60\",\"approxDurationMs\":\"313779\"}," +

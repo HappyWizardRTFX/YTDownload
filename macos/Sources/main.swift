@@ -361,7 +361,7 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         titleLabel.textColor = Theme.textPrimary
 
         versionPill.font = .boldSystemFont(ofSize: 10.5)
-        versionPill.setStyle(text: "v3.2", fill: Theme.softAccentBg, border: Theme.softAccentBorder, textCol: Theme.accent)
+        versionPill.setStyle(text: "v3.3", fill: Theme.softAccentBg, border: Theme.softAccentBorder, textCol: Theme.accent)
 
         subtitleLabel.font = .systemFont(ofSize: 12.5)
         subtitleLabel.textColor = Theme.textSecondary
@@ -1749,7 +1749,7 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         let entries = try JSONDecoder().decode([SavedQueueEntry].self, from: data)
         var out: [QueuedDownloadItem] = []
         for e in entries {
-            let u = e.url.trimmingCharacters(in: .whitespacesAndNewlines)
+            let u = URLParser.normalizeBilibiliUrlString(e.url.trimmingCharacters(in: .whitespacesAndNewlines))
             if u.isEmpty { continue }
             let st = intToRestoredState(e.state)
             let item = QueuedDownloadItem(
@@ -1902,6 +1902,12 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         try require(p1.urls.count == 3 && p1.playlistCount == 1, "Glued video and channel URLs split cleanly")
         let p2 = URLParser.extractUrls("дивисьhttps://youtu.be/dQw4w9WgXcQкрутевідео")
         try require(p2.urls.count == 1 && p2.urls[0] == "https://youtu.be/dQw4w9WgXcQ", "Glued Cyrillic stripped")
+        let bili = URLParser.extractUrls("https://www.bilibili.com/en/video/BV1to1VY3E39/?spm_id_from=333.1387.collection.video_card.click&p=2")
+        try require(bili.urls.count == 1 && bili.urls[0] == "https://www.bilibili.com/video/BV1to1VY3E39?p=2", "Bilibili international /en/video/ normalizes cleanly")
+        let vimParsed = URLParser.tryExtractVimeoVideoId(URL(string: "https://vimeo.com/266717949/ab12cd34")!)
+        try require(vimParsed?.videoId == "266717949" && vimParsed?.hash == "ab12cd34" &&
+            URLParser.buildFallbackVimeoPlayerUrl(videoId: "266717949", hash: "ab12cd34") == "https://player.vimeo.com/video/266717949?h=ab12cd34&app_id=122963",
+            "Vimeo public and unlisted URLs map to authenticated player.vimeo.com endpoint")
         let chUrl = URL(string: "https://www.youtube.com/@BlenderOfficial")!
         try require(URLParser.applyChannelTabScope(chUrl, scope: .videosOnly) == "https://www.youtube.com/@BlenderOfficial/videos", "Channel default scope targets /videos")
         try require(channelScopeBox.selectedIndex == 0 && !compressPill.isChecked, "Startup defaults: Videos only + Compress off")

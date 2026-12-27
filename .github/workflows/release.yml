@@ -41,7 +41,7 @@ jobs:
           Copy-Item .\LICENSE -Destination "$stage\LICENSE.txt" -Force
 
           @"
-          YTDownload 3.2 — Video, Channel & Live Queue Studio (Windows 10/11 x64)
+          YTDownload 3.3 — Video, Channel & Live Queue Studio (Windows 10/11 x64)
           =======================================================================
           Launch: double-click YTDownload.exe.
           Portable app — keep the 'tools' folder next to YTDownload.exe.
@@ -122,10 +122,10 @@ jobs:
         run: |
           TAG_NAME="${GITHUB_REF_NAME}"
           if [[ ! "${TAG_NAME}" =~ ^v ]]; then
-            TAG_NAME="v3.2.0"
+            TAG_NAME="v3.3.0"
           fi
           NOTES=$(cat <<'EOF'
-          ## YTDownload 3.2 — Crash-Safe Persistent Queue & FFmpeg Bulk Reliability Fix
+          ## YTDownload 3.3 — Full Bilibili & Vimeo Support + Thread-Safe Preview Cards
 
           **One-click portable downloads — nothing extra to install (`yt-dlp`, `FFmpeg`, and `Deno` are bundled inside):**
 
@@ -133,10 +133,10 @@ jobs:
           - **macOS (Apple Silicon M1–M4 & Intel Universal):** Download **`YTDownload-macOS-Universal.dmg`**, open it, and drag **`YTDownload.app`** to `Applications`.
             *(First launch on macOS: right-click `YTDownload.app` → **Open**, or run `xattr -cr /Applications/YTDownload.app` once.)*
 
-          ### What's New in 3.2
-          - **Fixed FFmpeg 78% AAC Silence Hang (`-aac_coder fast` + 48 kHz):** Eliminates the FFmpeg `twoloop` AAC quantizer hang on long stretches of digital silence in screen-recorded lectures during `AI Vision` and compressed MP4 exports, plus adds an automatic process stall watchdog.
-          - **Automatic Persistent Queue (`queue.json`):** Your entire download queue (including per-link quality and custom destination folders) is now saved automatically to disk and restored on launch (`--autostart-queue` supported).
-          - **Plus everything from 3.1 & 3.0:** Live non-blocking queue, per-link `Quality ▾` / `📁 Folder` / `+ Queue` controls, on-the-fly Smart GPU Compression, full YouTube `@channel` downloads, and live `~MB / ~GB` size estimates.
+          ### What's New in 3.3
+          - **Full Bilibili Support (`bilibili.com` & `b23.tv`):** Automatically normalizes international `/en/video/BV...` links, downloads single videos and multi-part `p1 / p2 / p3` anthologies, renders Bilibili thumbnails & metadata in previews, and fixes `--match-filter` (`live_status!=?is_upcoming`) across all non-YouTube sites.
+          - **Full Vimeo Support Without Login (`vimeo.com`):** Resolves public and unlisted Vimeo links automatically through Vimeo's authenticated embed player endpoint (`player.vimeo.com/video/<id>?app_id=122963`) with 8-way parallel HLS fragment downloads — no Vimeo account or cookies required.
+          - **Zero-Crash Preview Switching:** Eliminates GDI+ bitmap disposal races and cancellation cache poisoning when rapidly switching between Bilibili, Vimeo, and YouTube links.
           EOF
           )
           if gh release view "${TAG_NAME}" >/dev/null 2>&1; then
@@ -145,12 +145,12 @@ jobs:
               release-assets/YTDownload-macOS-Universal.dmg \
               release-assets/YTDownload-macOS-Universal.zip \
               --clobber
-            gh release edit "${TAG_NAME}" --title "YTDownload 3.2 — Windows & macOS" --notes "${NOTES}"
+            gh release edit "${TAG_NAME}" --title "YTDownload 3.3 — Windows & macOS" --notes "${NOTES}"
           else
             gh release create "${TAG_NAME}" \
               release-assets/YTDownload-Windows-x64.zip \
               release-assets/YTDownload-macOS-Universal.dmg \
               release-assets/YTDownload-macOS-Universal.zip \
-              --title "YTDownload 3.2 — Windows & macOS" \
+              --title "YTDownload 3.3 — Windows & macOS" \
               --notes "${NOTES}"
           fi

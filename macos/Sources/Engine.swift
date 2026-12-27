@@ -199,9 +199,24 @@ enum URLParser {
     private static let invisibleRegex = try! NSRegularExpression(pattern: "[\\u200B-\\u200D\\uFEFF]", options: [])
     private static let schemeRegex = try! NSRegularExpression(pattern: "https?://", options: [.caseInsensitive])
     private static let bareDomainRegex = try! NSRegularExpression(
-        pattern: "(?:www\\.|m\\.|music\\.)?(?:youtube\\.com|youtu\\.be|vimeo\\.com|twitch\\.tv|tiktok\\.com|soundcloud\\.com|twitter\\.com|x\\.com|instagram\\.com|facebook\\.com|fb\\.watch|dailymotion\\.com|reddit\\.com|bilibili\\.com|rutube\\.ru|vk\\.com|ok\\.ru)/",
+        pattern: "(?:www\\.|m\\.|music\\.|player\\.|space\\.)?(?:youtube\\.com|youtu\\.be|vimeo\\.com|twitch\\.tv|tiktok\\.com|soundcloud\\.com|twitter\\.com|x\\.com|instagram\\.com|facebook\\.com|fb\\.watch|dailymotion\\.com|reddit\\.com|bilibili\\.com|b23\\.tv|rutube\\.ru|vk\\.com|ok\\.ru)/",
         options: [.caseInsensitive]
     )
+    private static let biliLocaleRegex = try! NSRegularExpression(
+        pattern: "^/([a-z]{2}(?:-[a-z]{2})?)/(video|bangumi|medialist|list|festival)(/.*)?$",
+        options: [.caseInsensitive]
+    )
+    private static let vimeoIframeRegex = try! NSRegularExpression(
+        pattern: "https://player\\.vimeo\\.com/video/\\d+[^\"'\\\\\\s<>]*",
+        options: [.caseInsensitive]
+    )
+    private static let biliTrackingParams: Set<String> = [
+        "spm_id_from", "vd_source", "from_spmid", "from", "seid", "share_source", "share_medium",
+        "share_plat", "share_session_id", "share_tag", "share_times", "timestamp", "unique_k",
+        "bbid", "ts", "is_story_h5", "mid", "plat_id", "buvid", "up_id"
+    ]
+    private static var vimeoPlayerCache: [String: String] = [:]
+    private static let vimeoCacheLock = NSLock()
     private static let gluedYTRegex = try! NSRegularExpression(
         pattern: "(?:(?:www\\.|m\\.|music\\.)?youtube\\.com/(?:watch\\?|playlist\\?|shorts/|live/|@|channel/|c/|user/)|youtu\\.be/[A-Za-z0-9_-]{11})",
         options: [.caseInsensitive]
@@ -211,6 +226,163 @@ enum URLParser {
     static func isYouTubeHost(_ host: String) -> Bool {
         let h = host.lowercased()
         return h == "youtu.be" || h == "youtube.com" || h.hasSuffix(".youtube.com") || h == "youtube-nocookie.com" || h.hasSuffix(".youtube-nocookie.com")
+    }
+
+    static func isBilibiliHost(_ host: String) -> Bool {
+        let h = host.lowercased()
+        return h == "bilibili.com" || h.hasSuffix(".bilibili.com") || h == "b23.tv"
+    }
+
+    static func isVimeoHost(_ host: String) -> Bool {
+        let h = host.lowercased()
+        return h == "vimeo.com" || h.hasSuffix(".vimeo.com")
+    }
+
+    private static func isAsciiDigits(_ s: String) -> Bool {
+        !s.isEmpty && s.unicodeScalars.allSatisfy { $0.value >= 48 && $0.value <= 57 }
+    }
+
+    private static func isAsciiAlphaNum(_ s: String) -> Bool {
+        !s.isEmpty && s.unicodeScalars.allSatisfy {
+            ($0.value >= 48 && $0.value <= 57) || ($0.value >= 65 && $0.value <= 90) || ($0.value >= 97 && $0.value <= 122)
+        }
+    }
+
+    static func normalizeBilibiliUrlString(_ rawUrl: String) -> String {
+        let trimmed = rawUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let url = URL(string: trimmed), let host = url.host?.lowercased() else { return trimmed }
+        if host != "bilibili.com" && !host.hasSuffix(".bilibili.com") { return url.absoluteString }
+
+        let normHost = (host == "bilibili.com" || host == "m.bilibili.com") ? "www.bilibili.com" : host
+        var path = url.path
+        let nsPath = path as NSString
+        if let m = biliLocaleRegex.firstMatch(in: path, options: [], range: NSRange(location: 0, length: nsPath.length)) {
+            let sec = nsPath.substring(with: m.range(at: 2))
+            let rest = m.range(at: 3).location != NSNotFound ? nsPath.substring(with: m.range(at: 3)) : ""
+            path = "/" + sec + rest
+        }
+        if path.lowercased().hasPrefix("/video/") && path.count > 8 {
+            while path.hasSuffix("/") { path.removeLast() }
+        }
+
+        var keptItems: [URLQueryItem] = []
+        if let comps = URLComponents(url: url, resolvingAgainstBaseURL: false), let items = comps.queryItems {
+            for item in items where !biliTrackingParams.contains(item.name.lowercased()) {
+                keptItems.append(item)
+            }
+        }
+        var out = URLComponents()
+        out.scheme = "https"
+        out.host = normHost
+        out.path = path
+        if !keptItems.isEmpty { out.queryItems = keptItems }
+        return out.url?.absoluteString ?? url.absoluteString
+    }
+
+    static func tryExtractVimeoVideoId(_ url: URL) -> (videoId: String, hash: String)? {
+        guard let host = url.host?.lowercased(), isVimeoHost(host) else { return nil }
+        let qHash = queryParam(url, name: "h")
+        let trimmed = url.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        if trimmed.isEmpty { return nil }
+        let segs = trimmed.split(separator: "/").map(String.init)
+
+        if host == "player.vimeo.com" {
+            if segs.count >= 2 && segs[0].lowercased() == "video" && isAsciiDigits(segs[1]) {
+                return (segs[1], qHash)
+            }
+            return nil
+        }
+        if segs.count == 1 && isAsciiDigits(segs[0]) {
+            return (segs[0], qHash)
+        }
+        if segs.count == 2 && isAsciiDigits(segs[0]) && isAsciiAlphaNum(segs[1]) && segs[1].lowercased() != "videos" {
+            return (segs[0], segs[1])
+        }
+        if segs.count >= 3 && segs[0].lowercased() == "channels" && isAsciiDigits(segs[2]) {
+            let h = (segs.count >= 4 && isAsciiAlphaNum(segs[3])) ? segs[3] : qHash
+            return (segs[2], h)
+        }
+        if segs.count >= 4 && segs[0].lowercased() == "groups" && segs[2].lowercased() == "videos" && isAsciiDigits(segs[3]) {
+            let h = (segs.count >= 5 && isAsciiAlphaNum(segs[4])) ? segs[4] : qHash
+            return (segs[3], h)
+        }
+        if segs.count >= 4 && ["album", "showcase"].contains(segs[0].lowercased()) && segs[2].lowercased() == "video" && isAsciiDigits(segs[3]) {
+            let h = (segs.count >= 5 && isAsciiAlphaNum(segs[4])) ? segs[4] : qHash
+            return (segs[3], h)
+        }
+        if segs.count >= 3 && segs[0].lowercased() == "manage" && segs[1].lowercased() == "videos" && isAsciiDigits(segs[2]) {
+            let h = (segs.count >= 4 && isAsciiAlphaNum(segs[3])) ? segs[3] : qHash
+            return (segs[2], h)
+        }
+        return nil
+    }
+
+    static func cacheVimeoPlayerFromOembedHtml(_ rawUrl: String, html: String) {
+        guard let u = URL(string: rawUrl), let parsed = tryExtractVimeoVideoId(u) else { return }
+        let decoded = html.replacingOccurrences(of: "&amp;", with: "&").replacingOccurrences(of: "&quot;", with: "\"")
+        let ns = decoded as NSString
+        if let m = vimeoIframeRegex.firstMatch(in: decoded, options: [], range: NSRange(location: 0, length: ns.length)) {
+            let playerUrl = ns.substring(with: m.range)
+            vimeoCacheLock.lock()
+            vimeoPlayerCache["\(parsed.videoId):\(parsed.hash)"] = playerUrl
+            vimeoCacheLock.unlock()
+        }
+    }
+
+    static func buildFallbackVimeoPlayerUrl(videoId: String, hash: String) -> String {
+        let qs = !hash.isEmpty ? "?h=\(hash)&app_id=122963" : "?app_id=122963"
+        return "https://player.vimeo.com/video/\(videoId)\(qs)"
+    }
+
+    static func resolveMediaExtractorUrl(_ rawUrl: String) -> (url: String, referer: String?) {
+        let normalized = normalizeBilibiliUrlString(rawUrl)
+        guard let u = URL(string: normalized), let vimeo = tryExtractVimeoVideoId(u) else {
+            return (normalized, nil)
+        }
+        if u.host?.lowercased() == "player.vimeo.com" {
+            if (u.query ?? "").lowercased().contains("app_id=") {
+                return (u.absoluteString, "https://vimeo.com/")
+            }
+            let sep = (u.query ?? "").isEmpty ? "?" : "&"
+            return (u.absoluteString + sep + "app_id=122963", "https://vimeo.com/")
+        }
+
+        let key = "\(vimeo.videoId):\(vimeo.hash)"
+        vimeoCacheLock.lock()
+        let cached = vimeoPlayerCache[key]
+        vimeoCacheLock.unlock()
+        if let c = cached, !c.isEmpty {
+            return (c, "https://vimeo.com/")
+        }
+
+        let webUrl = "https://vimeo.com/\(vimeo.videoId)" + (vimeo.hash.isEmpty ? "" : "/\(vimeo.hash)")
+        if let encoded = webUrl.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
+           let oeUrl = URL(string: "https://vimeo.com/api/oembed.json?url=\(encoded)") {
+            var req = URLRequest(url: oeUrl, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 3.5)
+            req.setValue("Mozilla/5.0 (Macintosh; Intel Mac OS X 15_0) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36", forHTTPHeaderField: "User-Agent")
+            let sem = DispatchSemaphore(value: 0)
+            URLSession.shared.dataTask(with: req) { data, _, _ in
+                if let d = data,
+                   let obj = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any],
+                   let html = obj["html"] as? String {
+                    Self.cacheVimeoPlayerFromOembedHtml(webUrl, html: html)
+                }
+                sem.signal()
+            }.resume()
+            _ = sem.wait(timeout: .now() + 4.0)
+            vimeoCacheLock.lock()
+            let afterFetch = vimeoPlayerCache[key]
+            vimeoCacheLock.unlock()
+            if let c = afterFetch, !c.isEmpty {
+                return (c, "https://vimeo.com/")
+            }
+        }
+
+        let fallback = buildFallbackVimeoPlayerUrl(videoId: vimeo.videoId, hash: vimeo.hash)
+        vimeoCacheLock.lock()
+        vimeoPlayerCache[key] = fallback
+        vimeoCacheLock.unlock()
+        return (fallback, "https://vimeo.com/")
     }
 
     static func queryParam(_ url: URL, name: String) -> String {
@@ -241,8 +413,15 @@ enum URLParser {
             if !queryParam(url, name: "list").isEmpty { return true }
             return !isDirectYouTubeVideo(url)
         }
+        let h = host.lowercased()
         let p = url.path.lowercased()
-        return p.contains("/playlist") || p.contains("/sets/") || p.contains("/album/")
+        if h == "space.bilibili.com" || p.hasPrefix("/medialist/") || p.hasPrefix("/list/") {
+            return true
+        }
+        if isVimeoHost(h) && tryExtractVimeoVideoId(url) != nil {
+            return false
+        }
+        return p.contains("/playlist") || p.contains("/sets/") || p.contains("/album/") || p.contains("/showcase/")
     }
 
     static func isDirectYouTubeVideo(_ url: URL) -> Bool {
@@ -324,7 +503,7 @@ enum URLParser {
         } else if trimmedPath.isEmpty && (url.query ?? "").isEmpty {
             throw NSError(domain: "YTDownload", code: 4, userInfo: [NSLocalizedDescriptionKey: Loc.t("err.no_valid_urls")])
         }
-        return url.absoluteString
+        return normalizeBilibiliUrlString(url.absoluteString)
     }
 
     static func extractUrls(_ text: String) -> UrlExtractionResult {
@@ -365,6 +544,16 @@ enum URLParser {
                 return list.hasPrefix("RD") ? "yt:mix:\(list):\(vid)" : "yt:list:\(list)"
             }
             if !vid.isEmpty { return "yt:v:\(vid)" }
+        }
+        if isVimeoHost(host), let vm = tryExtractVimeoVideoId(url) {
+            return vm.hash.isEmpty ? "vimeo:\(vm.videoId)" : "vimeo:\(vm.videoId):\(vm.hash)"
+        }
+        if isBilibiliHost(host) {
+            let parts = url.path.trimmingCharacters(in: CharacterSet(charactersIn: "/")).split(separator: "/").map(String.init)
+            if parts.count >= 2 && parts[0].lowercased() == "video" {
+                let p = queryParam(url, name: "p")
+                return p.isEmpty ? "bili:\(parts[1])" : "bili:\(parts[1]):p\(p)"
+            }
         }
         var comps = URLComponents(url: url, resolvingAgainstBaseURL: false)
         comps?.fragment = nil
@@ -673,10 +862,17 @@ enum PreviewService {
         return completedCollections[scopedUrl.lowercased()]
     }
 
+    static func storeCompletedCollection(_ scopedUrl: String, info: CachedCollectionInfo) {
+        cacheLock.lock()
+        completedCollections[scopedUrl.lowercased()] = info
+        cacheLock.unlock()
+    }
+
     static func placeholder(for urlStr: String, channelScope: ChannelTabScope = .videosOnly) -> LinkPreviewItem {
-        let u = URL(string: urlStr)
+        let cleanStr = URLParser.normalizeBilibiliUrlString(urlStr)
+        let u = URL(string: cleanStr)
         let isCh = u.map { URLParser.isYouTubeChannelUrl($0) } ?? false
-        let scoped = (isCh && u != nil) ? URLParser.applyChannelTabScope(u!, scope: channelScope) : urlStr
+        let scoped = (isCh && u != nil) ? URLParser.applyChannelTabScope(u!, scope: channelScope) : cleanStr
         let key = scoped.lowercased()
 
         cacheLock.lock()
@@ -688,7 +884,7 @@ enum PreviewService {
         var host = u?.host?.lowercased() ?? "link"
         if host.hasPrefix("www.") { host = String(host.dropFirst(4)) }
         let fallback = !vid.isEmpty ? vid : (u?.lastPathComponent.isEmpty == false ? u!.lastPathComponent : host)
-        let item = LinkPreviewItem(url: urlStr, scopedUrl: scoped, title: fallback, subtitle: host, isPlaylist: isPl, isChannel: isCh)
+        let item = LinkPreviewItem(url: cleanStr, scopedUrl: scoped, title: fallback, subtitle: host, isPlaylist: isPl, isChannel: isCh)
         cache[key] = item
         return item
     }
@@ -748,13 +944,16 @@ enum PreviewService {
 
         if let oe = oembedUrl, let data = downloadData(oe, timeout: 4.0, maxBytes: 65536),
            let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
+            if let html = obj["html"] as? String, URLParser.isVimeoHost(host) {
+                URLParser.cacheVimeoPlayerFromOembedHtml(item.url, html: html)
+            }
             if let t = obj["title"] as? String, !t.trimmingCharacters(in: .whitespaces).isEmpty { item.title = t }
             if let a = obj["author_name"] as? String, !a.trimmingCharacters(in: .whitespaces).isEmpty { item.subtitle = a }
             if let d = obj["duration"] as? Int, d > 0 { item.durationSeconds = d }
             if thumbUrl == nil, let th = obj["thumbnail_url"] as? String, !th.isEmpty { thumbUrl = th }
         }
 
-        if let th = thumbUrl, let imgData = downloadData(th, timeout: 4.0, maxBytes: 512 * 1024),
+        if let th = thumbUrl, let imgData = downloadData(normalizeThumbnailUrl(th), timeout: 4.0, maxBytes: 1536 * 1024),
            let srcImg = NSImage(data: imgData) {
             item.thumbnail = cropThumbnail16x9(srcImg, targetW: 176, targetH: 100)
             DispatchQueue.main.async { onPartial() }
@@ -772,10 +971,10 @@ enum PreviewService {
                 parseYouTubeWatchHtml(item, html: html)
             }
             if item.streams.isEmpty || item.durationSeconds <= 0 {
-                populateFallbackViaYtDlp(item)
+                populateFallbackViaYtDlp(item, onPartial: onPartial)
             }
-        } else if item.durationSeconds <= 0 {
-            populateFallbackViaYtDlp(item)
+        } else if item.durationSeconds <= 0 || item.streams.isEmpty || item.thumbnail == nil {
+            populateFallbackViaYtDlp(item, onPartial: onPartial)
         }
         item.loaded = true
     }
@@ -859,32 +1058,88 @@ enum PreviewService {
             .replacingOccurrences(of: "&gt;", with: ">")
     }
 
-    private static func populateFallbackViaYtDlp(_ item: LinkPreviewItem) {
+    private static func normalizeThumbnailUrl(_ raw: String) -> String {
+        var u = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if u.hasPrefix("//") { u = "https:" + u }
+        else if u.lowercased().hasPrefix("http://") && u.lowercased().contains(".hdslb.com/") {
+            u = "https://" + String(u.dropFirst(7))
+        }
+        if u.lowercased().contains(".hdslb.com/"), let atIdx = u.firstIndex(of: "@") {
+            u = String(u[..<atIdx])
+        }
+        return u
+    }
+
+    private static func unquoteJsonString(_ raw: String) -> String {
+        let t = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if t.isEmpty || t == "null" || t == "NA" || t == "\"NA\"" { return "" }
+        if t.hasPrefix("\"") && t.hasSuffix("\""),
+           let data = t.data(using: .utf8),
+           let decoded = (try? JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed])) as? String {
+            return decoded
+        }
+        return t
+    }
+
+    private static func populateFallbackViaYtDlp(_ item: LinkPreviewItem, onPartial: @escaping () -> Void) {
         guard let ytdlp = ToolPaths.findTool("yt-dlp") else { return }
+        let resolved = URLParser.resolveMediaExtractorUrl(item.url)
         let p = Process()
         p.executableURL = URL(fileURLWithPath: ytdlp)
-        p.arguments = ["--ignore-config", "--no-playlist", "--skip-download", "--no-warnings",
-                       "--print", "%(duration)s|%(width)s|%(height)s", "--", item.url]
+        var args = ["--ignore-config", "--no-playlist", "--skip-download", "--no-warnings"]
+        if let ref = resolved.referer { args += ["--referer", ref] }
+        args += [
+            "--print", "YTDUR:%(duration)s",
+            "--print", "YTW:%(width)s",
+            "--print", "YTH:%(height)s",
+            "--print", "YTTITLE:%(title)j",
+            "--print", "YTUP:%(uploader)j",
+            "--print", "YTTHUMB:%(thumbnail)j",
+            "--", resolved.url
+        ]
+        p.arguments = args
         p.environment = ToolPaths.environmentWithToolPath()
         let outPipe = Pipe()
         p.standardOutput = outPipe
         p.standardError = Pipe()
         guard (try? p.run()) != nil else { return }
-        let deadline = Date().addingTimeInterval(6.5)
+        let deadline = Date().addingTimeInterval(9.0)
         while p.isRunning && Date() < deadline {
             Thread.sleep(forTimeInterval: 0.05)
         }
         if p.isRunning { p.terminate(); return }
         let data = outPipe.fileHandleForReading.readDataToEndOfFile()
-        guard let line = String(data: data, encoding: .utf8)?.components(separatedBy: .newlines).first else { return }
-        let parts = line.split(separator: "|").map(String.init)
-        if parts.count >= 3 {
-            if item.durationSeconds <= 0, let d = Double(parts[0]), d > 0 {
-                item.durationSeconds = Int(d.rounded())
+        guard let text = String(data: data, encoding: .utf8) else { return }
+        var w = 0, h = 0
+        var thumbCandidate = ""
+        for rawLine in text.components(separatedBy: .newlines) {
+            let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+            if line.hasPrefix("YTDUR:") {
+                if let d = Double(line.dropFirst(6).trimmingCharacters(in: .whitespaces)), d > 0 {
+                    item.durationSeconds = Int(d.rounded())
+                }
+            } else if line.hasPrefix("YTW:") {
+                w = Int(line.dropFirst(4).trimmingCharacters(in: .whitespaces)) ?? 0
+            } else if line.hasPrefix("YTH:") {
+                h = Int(line.dropFirst(4).trimmingCharacters(in: .whitespaces)) ?? 0
+            } else if line.hasPrefix("YTTITLE:") {
+                let t = unquoteJsonString(String(line.dropFirst(8)))
+                if !t.isEmpty { item.title = t }
+            } else if line.hasPrefix("YTUP:") {
+                let u = unquoteJsonString(String(line.dropFirst(5)))
+                if !u.isEmpty { item.subtitle = u }
+            } else if line.hasPrefix("YTTHUMB:") {
+                thumbCandidate = unquoteJsonString(String(line.dropFirst(8)))
             }
-            if item.streams.isEmpty, let w = Int(parts[1]), let h = Int(parts[2]), w >= 120, h >= 120 {
-                item.setStreams([VideoStreamRes(width: w, height: h, fps: 0, label: "\(min(w, h))p")])
-            }
+        }
+        if h >= 120 {
+            item.setStreams([VideoStreamRes(width: w, height: h, fps: 0, label: "\(min(w > 0 ? w : h, h))p")])
+        }
+        if item.thumbnail == nil && !thumbCandidate.isEmpty,
+           let imgData = downloadData(normalizeThumbnailUrl(thumbCandidate), timeout: 4.0, maxBytes: 1536 * 1024),
+           let srcImg = NSImage(data: imgData) {
+            item.thumbnail = cropThumbnail16x9(srcImg, targetW: 176, targetH: 100)
+            DispatchQueue.main.async { onPartial() }
         }
     }
 
@@ -967,7 +1222,10 @@ enum PreviewService {
     private static func downloadData(_ urlStr: String, timeout: TimeInterval, maxBytes: Int) -> Data? {
         guard let url = URL(string: urlStr) else { return nil }
         var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeout)
-        req.setValue("Mozilla/5.0 (Macintosh; Intel Mac OS X 15_0) YTDownload/3.0", forHTTPHeaderField: "User-Agent")
+        req.setValue("Mozilla/5.0 (Macintosh; Intel Mac OS X 15_0) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36", forHTTPHeaderField: "User-Agent")
+        if urlStr.lowercased().contains(".hdslb.com/") {
+            req.setValue("https://www.bilibili.com/", forHTTPHeaderField: "Referer")
+        }
         let sem = DispatchSemaphore(value: 0)
         var out: Data? = nil
         let task = URLSession.shared.dataTask(with: req) { data, _, _ in
@@ -1333,11 +1591,22 @@ final class DownloadEngine {
                 let u = URL(string: link)
                 let isCh = u.map { URLParser.isYouTubeChannelUrl($0) } ?? false
                 let isPl = isCh || (u.map { URLParser.isPlaylistUrl($0) } ?? false)
+                let isBiliMultiCandidate = (u?.host).map { URLParser.isBilibiliHost($0) } == true && (u.map { URLParser.queryParam($0, name: "p").isEmpty } ?? false) && !isPl
                 let saved: [String]
                 if isPl, let validUrl = u {
                     let scoped = isCh ? URLParser.applyChannelTabScope(validUrl, scope: request.channelScope) : link
                     saved = try downloadCollection(
                         request: request, tools: tools, scopedUrl: scoped, isChannel: isCh,
+                        folder: request.folder, nextSeq: &nextSeq, minDigits: minDigits,
+                        report: { msg, pct in self.progress(total > 1 ? "\(caption) · \(msg)" : msg, pct) },
+                        token: token
+                    )
+                } else if isBiliMultiCandidate,
+                          let multiInfo = try? enumerateCollection(ytdlp: tools.ytdlp, scopedUrl: link, isChannel: false, scope: request.channelScope, token: token),
+                          multiInfo.entries.count > 1 {
+                    PreviewService.storeCompletedCollection(link, info: multiInfo)
+                    saved = try downloadCollection(
+                        request: request, tools: tools, scopedUrl: link, isChannel: false,
                         folder: request.folder, nextSeq: &nextSeq, minDigits: minDigits,
                         report: { msg, pct in self.progress(total > 1 ? "\(caption) · \(msg)" : msg, pct) },
                         token: token
@@ -1425,10 +1694,16 @@ final class DownloadEngine {
                     else if title.isEmpty, let ch = obj["playlist_uploader"] as? String, !ch.isEmpty { title = ch }
                     let liveStatus = (obj["live_status"] as? String) ?? ""
                     if (obj["is_live"] as? Bool) == true || liveStatus == "is_live" || liveStatus == "is_upcoming" { return }
-                    let id = (obj["id"] as? String) ?? ""
+                    var id = (obj["id"] as? String) ?? ""
                     var u = (obj["webpage_url"] as? String) ?? (obj["url"] as? String) ?? ""
                     if !u.hasPrefix("http") && id.count == 11 { u = "https://www.youtube.com/watch?v=\(id)" }
                     if u.isEmpty { return }
+                    if id.isEmpty, let eu = URL(string: u), let eh = eu.host, URLParser.isBilibiliHost(eh) {
+                        let p = URLParser.queryParam(eu, name: "p")
+                        let lastSeg = eu.lastPathComponent
+                        if !lastSeg.isEmpty && !p.isEmpty { id = "\(lastSeg)_p\(p)" }
+                        else { id = u }
+                    }
                     let t = (obj["title"] as? String) ?? ""
                     let unavail = t == "[Private video]" || t == "[Deleted video]"
                     var dur = (obj["duration"] as? Int) ?? Int((obj["duration"] as? Double) ?? 0)
@@ -1611,27 +1886,34 @@ final class DownloadEngine {
 
         do {
             report(Loc.t("eng.fetching"), -1)
+            let resolved = URLParser.resolveMediaExtractorUrl(url)
             let ffmpegDir = (tools.ffmpeg as NSString).deletingLastPathComponent
             var args = [
                 "--ignore-config", "--no-warnings", "--no-playlist",
                 "--ffmpeg-location", ffmpegDir,
-                "--socket-timeout", "20", "--retries", "3", "--fragment-retries", "3",
-                "--match-filter", "!is_live & live_status!=is_upcoming",
+                "--socket-timeout", "20", "--retries", "3", "--fragment-retries", "3"
+            ]
+            if let ref = resolved.referer {
+                args += ["--referer", ref]
+            }
+            args += [
+                "--match-filter", "!is_live & live_status!=?is_upcoming",
                 "--format", Self.selector(format: request.format, noAudio: request.noAudio)
             ]
             let effH = Self.effectiveDownloadHeight(requestedHeight: request.height, compression: request.compression)
             if effH > 0 && !request.format.isAudio {
                 args += ["--format-sort", "res:\(effH)"]
             }
+            let fragConcurrency = resolved.referer != nil ? "8" : "4"
             args += [
-                "--concurrent-fragments", "4",
+                "--concurrent-fragments", fragConcurrency,
                 "--merge-output-format", "mkv",
                 "--newline", "--progress",
                 "--progress-template", "download:YT_PROGRESS:%(progress._percent_str)s|%(progress._speed_str)s|%(progress._eta_str)s",
                 "--print", "before_dl:YTTITLE:%(title)s",
                 "--print", "after_move:YTFILE:%(filepath)s",
                 "--output", (scratch as NSString).appendingPathComponent("source.%(ext)s"),
-                "--", url
+                "--", resolved.url
             ]
 
             var sourceFile: String?

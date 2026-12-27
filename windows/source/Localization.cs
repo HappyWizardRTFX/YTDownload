@@ -132,7 +132,7 @@ namespace YTDownload
             var all = new Dictionary<string, Dictionary<string, string>>(StringComparer.OrdinalIgnoreCase);
 
             all["en"] = new Dictionary<string, string> {
-                { "window.title", "YTDownload 3.2 · Video, Channel & Live Queue Studio" },
+                { "window.title", "YTDownload 3.3 · Video, Channel & Live Queue Studio" },
                 { "header.subtitle", "Videos & playlists, ready for editing and playback" },
                 { "section.links", "LINKS & PLAYLISTS" },
                 { "section.queue", "DOWNLOAD QUEUE" },
@@ -253,7 +253,7 @@ namespace YTDownload
                 { "log.update_done", "Engine update complete." },
                 { "log.error_prefix", "ERROR: " },
                 { "log.settings_err", "Could not save settings: {0}" },
-                { "footer.left", "YTDownload 3.2 · Live Queue · GPU Compression · Full Channels · AI Mode" },
+                { "footer.left", "YTDownload 3.3 · Live Queue · GPU Compression · Full Channels · AI Mode" },
                 { "footer.right", "Shift+Enter to add row · Queue links anytime while downloading" },
                 { "btn.add_queue", "+  Add to Queue" },
                 { "btn.row_queue", "+ Queue" },
@@ -356,7 +356,7 @@ namespace YTDownload
             };
 
             all["uk"] = new Dictionary<string, string> {
-                { "window.title", "YTDownload 3.2 · Студія відео, каналів та живої черги" },
+                { "window.title", "YTDownload 3.3 · Студія відео, каналів та живої черги" },
                 { "header.subtitle", "Відео та плейлисти — готові для монтажу й перегляду" },
                 { "section.links", "ПОСИЛАННЯ ТА ПЛЕЙЛИСТИ" },
                 { "section.queue", "ЧЕРГА ЗАВАНТАЖЕНЬ" },
@@ -473,7 +473,7 @@ namespace YTDownload
                 { "log.update_done", "Оновлення рушія завершено." },
                 { "log.error_prefix", "ПОМИЛКА: " },
                 { "log.settings_err", "Не вдалося зберегти налаштування: {0}" },
-                { "footer.left", "YTDownload 3.2 · Жива черга · GPU-стиснення · Повні канали · AI-режим" },
+                { "footer.left", "YTDownload 3.3 · Жива черга · GPU-стиснення · Повні канали · AI-режим" },
                 { "footer.right", "Shift+Enter — новий рядок · додавайте в чергу просто під час завантаження" },
                 { "btn.add_queue", "+  До черги" },
                 { "btn.row_queue", "+ Черга" },
@@ -572,7 +572,7 @@ namespace YTDownload
             };
 
             all["ko"] = new Dictionary<string, string> {
-                { "window.title", "YTDownload 3.2 · 비디오·채널 & 실시간 대기열 스튜디오" },
+                { "window.title", "YTDownload 3.3 · 비디오·채널 & 실시간 대기열 스튜디오" },
                 { "section.queue", "다운로드 대기열" },
                 { "btn.add_queue", "+  대기열 추가" },
                 { "btn.row_queue", "+ 대기열" },
@@ -729,7 +729,7 @@ namespace YTDownload
             };
 
             all["es"] = new Dictionary<string, string> {
-                { "window.title", "YTDownload 3.2 · Estudio de Videos, Canales y Cola en Vivo" },
+                { "window.title", "YTDownload 3.3 · Estudio de Videos, Canales y Cola en Vivo" },
                 { "section.queue", "COLA DE DESCARGA" },
                 { "btn.add_queue", "+  Añadir a la cola" },
                 { "btn.row_queue", "+ Cola" },
@@ -862,7 +862,7 @@ namespace YTDownload
             };
 
             all["de"] = new Dictionary<string, string> {
-                { "window.title", "YTDownload 3.2 · Video-, Kanal- & Live-Warteschlangen-Studio" },
+                { "window.title", "YTDownload 3.3 · Video-, Kanal- & Live-Warteschlangen-Studio" },
                 { "section.queue", "WARTESCHLANGE" },
                 { "btn.add_queue", "+  Zur Warteschlange" },
                 { "btn.row_queue", "+ Queue" },
@@ -995,7 +995,7 @@ namespace YTDownload
             };
 
             all["fr"] = new Dictionary<string, string> {
-                { "window.title", "YTDownload 3.2 · Studio Vidéo, Chaînes & File d'attente" },
+                { "window.title", "YTDownload 3.3 · Studio Vidéo, Chaînes & File d'attente" },
                 { "section.queue", "FILE D'ATTENTE" },
                 { "btn.add_queue", "+  Ajouter à la file" },
                 { "btn.row_queue", "+ File" },
@@ -1128,7 +1128,7 @@ namespace YTDownload
             };
 
             all["ja"] = new Dictionary<string, string> {
-                { "window.title", "YTDownload 3.2 · 動画・チャンネル & ライブキュースタジオ" },
+                { "window.title", "YTDownload 3.3 · 動画・チャンネル & ライブキュースタジオ" },
                 { "section.queue", "ダウンロードキュー" },
                 { "btn.add_queue", "+  キューに追加" },
                 { "btn.row_queue", "+ キュー" },
@@ -1263,7 +1263,7 @@ namespace YTDownload
             };
 
             all["zh"] = new Dictionary<string, string> {
-                { "window.title", "YTDownload 3.2 · 视频、频道与实时队列工作室" },
+                { "window.title", "YTDownload 3.3 · 视频、频道与实时队列工作室" },
                 { "section.queue", "下载队列" },
                 { "btn.add_queue", "+  加入队列" },
                 { "btn.row_queue", "+ 队列" },

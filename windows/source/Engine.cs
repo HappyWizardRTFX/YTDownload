@@ -250,8 +250,21 @@ namespace YTDownload
             @"(?:(?:www|m|music)\.)?(?:youtube(?:-nocookie)?\.com|youtu\.be)/",
             RegexOptions.IgnoreCase | RegexOptions.Compiled);
         static readonly Regex BareDomainStartRegex = new Regex(
-            @"(?:(?:www|m|music|clips|vm|vt)\.)?(?:youtube(?:-nocookie)?\.com|youtu\.be|tiktok\.com|vimeo\.com|twitch\.tv|rutube\.ru|vk\.com|vkvideo\.ru|instagram\.com|soundcloud\.com|dailymotion\.com|bilibili\.com|reddit\.com|x\.com|twitter\.com)/",
+            @"(?:(?:www|m|music|clips|vm|vt|player|space)\.)?(?:youtube(?:-nocookie)?\.com|youtu\.be|tiktok\.com|vimeo\.com|twitch\.tv|rutube\.ru|vk\.com|vkvideo\.ru|instagram\.com|soundcloud\.com|dailymotion\.com|bilibili\.com|b23\.tv|reddit\.com|x\.com|twitter\.com)/",
             RegexOptions.IgnoreCase | RegexOptions.Compiled);
+        static readonly Regex BilibiliLocalePathRegex = new Regex(
+            @"\A/([a-z]{2}(?:-[a-z]{2})?)/(video|bangumi|medialist|list|festival)(/.*)?\z",
+            RegexOptions.IgnoreCase | RegexOptions.Compiled);
+        static readonly Regex VimeoIframeSrcRegex = new Regex(
+            @"https://player\.vimeo\.com/video/\d+[^""'\\\s<>]*",
+            RegexOptions.IgnoreCase | RegexOptions.Compiled);
+        static readonly HashSet<string> BilibiliTrackingParams = new HashSet<string>(StringComparer.OrdinalIgnoreCase) {
+            "spm_id_from", "vd_source", "from_spmid", "from", "seid", "share_source", "share_medium",
+            "share_plat", "share_session_id", "share_tag", "share_times", "timestamp", "unique_k",
+            "bbid", "ts", "is_story_h5", "mid", "plat_id", "buvid", "up_id"
+        };
+        static readonly ConcurrentDictionary<string, string> VimeoPlayerUrlCache =
+            new ConcurrentDictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         static readonly Regex InvisibleCharsRegex = new Regex(@"[\u200B-\u200D\uFEFF]", RegexOptions.Compiled);
 
         readonly string tools;
@@ -307,6 +320,211 @@ namespace YTDownload
         public static bool IsYouTubeHost(Uri uri)
         {
             return uri != null && IsYouTubeHost(uri.DnsSafeHost);
+        }
+
+        public static bool IsBilibiliHost(string host)
+        {
+            host = (host ?? "").ToLowerInvariant();
+            return host == "bilibili.com" || host.EndsWith(".bilibili.com") || host == "b23.tv";
+        }
+
+        public static bool IsBilibiliHost(Uri uri)
+        {
+            return uri != null && IsBilibiliHost(uri.DnsSafeHost);
+        }
+
+        public static bool IsVimeoHost(string host)
+        {
+            host = (host ?? "").ToLowerInvariant();
+            return host == "vimeo.com" || host.EndsWith(".vimeo.com");
+        }
+
+        public static bool IsVimeoHost(Uri uri)
+        {
+            return uri != null && IsVimeoHost(uri.DnsSafeHost);
+        }
+
+        static bool IsAsciiDigits(string s)
+        {
+            if (String.IsNullOrEmpty(s)) return false;
+            for (int i = 0; i < s.Length; i++)
+                if (s[i] < '0' || s[i] > '9') return false;
+            return true;
+        }
+
+        static bool IsAsciiAlphaNum(string s)
+        {
+            if (String.IsNullOrEmpty(s)) return false;
+            for (int i = 0; i < s.Length; i++) {
+                char c = s[i];
+                bool ok = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
+                if (!ok) return false;
+            }
+            return true;
+        }
+
+        public static string NormalizeBilibiliUrlString(string rawUrl)
+        {
+            if (String.IsNullOrWhiteSpace(rawUrl)) return rawUrl ?? "";
+            Uri uri;
+            if (!Uri.TryCreate(rawUrl.Trim(), UriKind.Absolute, out uri)) return rawUrl.Trim();
+            string host = uri.DnsSafeHost.ToLowerInvariant();
+            if (host != "bilibili.com" && !host.EndsWith(".bilibili.com")) return uri.AbsoluteUri;
+
+            string normHost = (host == "bilibili.com" || host == "m.bilibili.com") ? "www.bilibili.com" : host;
+            string path = uri.AbsolutePath;
+            var lm = BilibiliLocalePathRegex.Match(path);
+            if (lm.Success) {
+                path = "/" + lm.Groups[2].Value + (lm.Groups[3].Success ? lm.Groups[3].Value : "");
+            }
+            if (path.StartsWith("/video/", StringComparison.OrdinalIgnoreCase) && path.Length > 8)
+                path = path.TrimEnd('/');
+
+            var keptQuery = new List<string>();
+            if (!String.IsNullOrEmpty(uri.Query) && uri.Query.Length > 1) {
+                string[] pairs = uri.Query.Substring(1).Split('&');
+                for (int i = 0; i < pairs.Length; i++) {
+                    string pair = pairs[i];
+                    if (String.IsNullOrEmpty(pair)) continue;
+                    int eq = pair.IndexOf('=');
+                    string key = eq >= 0 ? pair.Substring(0, eq) : pair;
+                    if (!BilibiliTrackingParams.Contains(Uri.UnescapeDataString(key)))
+                        keptQuery.Add(pair);
+                }
+            }
+
+            string qStr = keptQuery.Count > 0 ? ("?" + String.Join("&", keptQuery)) : "";
+            return "https://" + normHost + path + qStr;
+        }
+
+        public static bool TryExtractVimeoVideoId(Uri uri, out string videoId, out string unlistedHash)
+        {
+            videoId = "";
+            unlistedHash = "";
+            if (uri == null || !IsVimeoHost(uri)) return false;
+
+            string host = uri.DnsSafeHost.ToLowerInvariant();
+            string qHash = Uri.UnescapeDataString(Regex.Match(uri.Query, @"(?:[?&])h=([A-Za-z0-9]+)").Groups[1].Value);
+            string trimmed = uri.AbsolutePath.Trim('/');
+            if (trimmed.Length == 0) return false;
+            string[] segs = trimmed.Split('/');
+
+            if (host == "player.vimeo.com") {
+                if (segs.Length >= 2 && segs[0].Equals("video", StringComparison.OrdinalIgnoreCase) && IsAsciiDigits(segs[1])) {
+                    videoId = segs[1];
+                    unlistedHash = qHash;
+                    return true;
+                }
+                return false;
+            }
+
+            if (segs.Length == 1 && IsAsciiDigits(segs[0])) {
+                videoId = segs[0];
+                unlistedHash = qHash;
+                return true;
+            }
+            if (segs.Length == 2 && IsAsciiDigits(segs[0]) && IsAsciiAlphaNum(segs[1]) &&
+                !segs[1].Equals("videos", StringComparison.OrdinalIgnoreCase)) {
+                videoId = segs[0];
+                unlistedHash = segs[1];
+                return true;
+            }
+            if (segs.Length >= 3 && segs[0].Equals("channels", StringComparison.OrdinalIgnoreCase) && IsAsciiDigits(segs[2])) {
+                videoId = segs[2];
+                unlistedHash = (segs.Length >= 4 && IsAsciiAlphaNum(segs[3])) ? segs[3] : qHash;
+                return true;
+            }
+            if (segs.Length >= 4 && segs[0].Equals("groups", StringComparison.OrdinalIgnoreCase) &&
+                segs[2].Equals("videos", StringComparison.OrdinalIgnoreCase) && IsAsciiDigits(segs[3])) {
+                videoId = segs[3];
+                unlistedHash = (segs.Length >= 5 && IsAsciiAlphaNum(segs[4])) ? segs[4] : qHash;
+                return true;
+            }
+            if (segs.Length >= 4 &&
+                (segs[0].Equals("album", StringComparison.OrdinalIgnoreCase) || segs[0].Equals("showcase", StringComparison.OrdinalIgnoreCase)) &&
+                segs[2].Equals("video", StringComparison.OrdinalIgnoreCase) && IsAsciiDigits(segs[3])) {
+                videoId = segs[3];
+                unlistedHash = (segs.Length >= 5 && IsAsciiAlphaNum(segs[4])) ? segs[4] : qHash;
+                return true;
+            }
+            if (segs.Length >= 3 && segs[0].Equals("manage", StringComparison.OrdinalIgnoreCase) &&
+                segs[1].Equals("videos", StringComparison.OrdinalIgnoreCase) && IsAsciiDigits(segs[2])) {
+                videoId = segs[2];
+                unlistedHash = (segs.Length >= 4 && IsAsciiAlphaNum(segs[3])) ? segs[3] : qHash;
+                return true;
+            }
+            return false;
+        }
+
+        internal static void CacheVimeoPlayerFromOembedHtml(string rawVimeoUrl, string oembedHtml)
+        {
+            if (String.IsNullOrWhiteSpace(rawVimeoUrl) || String.IsNullOrWhiteSpace(oembedHtml)) return;
+            Uri uri;
+            string vid, hash;
+            if (!Uri.TryCreate(rawVimeoUrl, UriKind.Absolute, out uri) || !TryExtractVimeoVideoId(uri, out vid, out hash))
+                return;
+            string decoded = WebUtility.HtmlDecode(oembedHtml);
+            var m = VimeoIframeSrcRegex.Match(decoded);
+            if (m.Success) {
+                VimeoPlayerUrlCache[vid + ":" + hash] = m.Value;
+            }
+        }
+
+        public static string BuildFallbackVimeoPlayerUrl(string videoId, string unlistedHash)
+        {
+            string qs = !String.IsNullOrEmpty(unlistedHash)
+                ? ("?h=" + Uri.EscapeDataString(unlistedHash) + "&app_id=122963")
+                : "?app_id=122963";
+            return "https://player.vimeo.com/video/" + videoId + qs;
+        }
+
+        public static string ResolveMediaExtractorUrl(string rawUrl, out string referer)
+        {
+            referer = "";
+            string normalized = NormalizeBilibiliUrlString(rawUrl);
+            Uri uri;
+            if (!Uri.TryCreate(normalized, UriKind.Absolute, out uri)) return normalized;
+
+            string vid, hash;
+            if (!TryExtractVimeoVideoId(uri, out vid, out hash)) return normalized;
+
+            referer = "https://vimeo.com/";
+            if (uri.DnsSafeHost.Equals("player.vimeo.com", StringComparison.OrdinalIgnoreCase)) {
+                if (uri.Query.IndexOf("app_id=", StringComparison.OrdinalIgnoreCase) >= 0)
+                    return uri.AbsoluteUri;
+                return uri.AbsoluteUri + (uri.Query.Length > 1 ? "&" : "?") + "app_id=122963";
+            }
+
+            string cacheKey = vid + ":" + hash;
+            string cachedPlayer;
+            if (VimeoPlayerUrlCache.TryGetValue(cacheKey, out cachedPlayer) && !String.IsNullOrEmpty(cachedPlayer))
+                return cachedPlayer;
+
+            string webVimeoUrl = "https://vimeo.com/" + vid + (!String.IsNullOrEmpty(hash) ? "/" + hash : "");
+            try {
+                var req = (HttpWebRequest)WebRequest.Create("https://vimeo.com/api/oembed.json?url=" + Uri.EscapeDataString(webVimeoUrl));
+                req.Method = "GET";
+                req.Timeout = 3500;
+                req.ReadWriteTimeout = 3500;
+                req.AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate;
+                req.UserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+                using (var resp = (HttpWebResponse)req.GetResponse())
+                using (var sr = new StreamReader(resp.GetResponseStream(), Encoding.UTF8)) {
+                    string body = sr.ReadToEnd();
+                    var ser = new JavaScriptSerializer();
+                    var dict = ser.Deserialize<Dictionary<string, object>>(body);
+                    if (dict != null) {
+                        string html = Text(dict, "html");
+                        CacheVimeoPlayerFromOembedHtml(webVimeoUrl, html);
+                        if (VimeoPlayerUrlCache.TryGetValue(cacheKey, out cachedPlayer) && !String.IsNullOrEmpty(cachedPlayer))
+                            return cachedPlayer;
+                    }
+                }
+            } catch { }
+
+            string fallback = BuildFallbackVimeoPlayerUrl(vid, hash);
+            VimeoPlayerUrlCache[cacheKey] = fallback;
+            return fallback;
         }
 
         public static bool IsYouTubeChannelUrl(Uri uri)
@@ -428,8 +646,15 @@ namespace YTDownload
                     return true;
                 return false;
             }
+            string host = uri.DnsSafeHost.ToLowerInvariant();
             string lowerPath = uri.AbsolutePath.ToLowerInvariant();
-            return lowerPath.Contains("/playlist") || lowerPath.Contains("/sets/") || lowerPath.Contains("/showcase/");
+            if (host == "space.bilibili.com" || lowerPath.StartsWith("/medialist/") || lowerPath.StartsWith("/list/"))
+                return true;
+            if (IsVimeoHost(uri)) {
+                string vid, vhash;
+                if (TryExtractVimeoVideoId(uri, out vid, out vhash)) return false;
+            }
+            return lowerPath.Contains("/playlist") || lowerPath.Contains("/sets/") || lowerPath.Contains("/showcase/") || lowerPath.Contains("/album/");
         }
 
         public static bool IsDirectYouTubeVideo(Uri uri)
@@ -455,6 +680,18 @@ namespace YTDownload
             if (!Uri.TryCreate(normalized, UriKind.Absolute, out uri) ||
                 (uri.Scheme != "https" && uri.Scheme != "http") || !String.IsNullOrEmpty(uri.UserInfo))
                 throw new ArgumentException(Loc.T("err.full_url"));
+            if (IsVimeoHost(uri)) {
+                string vId, vHash;
+                if (TryExtractVimeoVideoId(uri, out vId, out vHash))
+                    return "vimeo:" + vId + (vHash.Length > 0 ? ":" + vHash : "");
+            }
+            if (IsBilibiliHost(uri)) {
+                var bm = Regex.Match(uri.AbsolutePath, @"\A/video/(BV[A-Za-z0-9]+|av\d+)", RegexOptions.IgnoreCase);
+                if (bm.Success) {
+                    string p = Regex.Match(uri.Query, @"(?:[?&])p=(\d+)").Groups[1].Value;
+                    return "bili:" + bm.Groups[1].Value + (p.Length > 0 ? ":p" + p : "");
+                }
+            }
             string host = uri.DnsSafeHost.ToLowerInvariant();
             if (String.IsNullOrEmpty(host) || host.IndexOf('.') < 0 || host == "localhost")
                 throw new ArgumentException(Loc.T("err.valid_url"));
@@ -472,7 +709,7 @@ namespace YTDownload
                 if (path.Length == 0 && uri.Query.Length <= 1)
                     throw new ArgumentException(Loc.T("err.homepage_url"));
             }
-            return uri.AbsoluteUri;
+            return NormalizeBilibiliUrlString(uri.AbsoluteUri);
         }
 
         public static UrlExtractionResult ExtractUrls(string text)
@@ -643,6 +880,18 @@ namespace YTDownload
                 }
                 if (vid.Length > 0) return "ytvid:" + vid;
             }
+            if (IsVimeoHost(uri)) {
+                string vId, vHash;
+                if (TryExtractVimeoVideoId(uri, out vId, out vHash))
+                    return "vimeo:" + vId + (vHash.Length > 0 ? ":" + vHash : "");
+            }
+            if (IsBilibiliHost(uri)) {
+                var bm = Regex.Match(uri.AbsolutePath, @"\A/video/(BV[A-Za-z0-9]+|av\d+)", RegexOptions.IgnoreCase);
+                if (bm.Success) {
+                    string p = Regex.Match(uri.Query, @"(?:[?&])p=(\d+)").Groups[1].Value;
+                    return "bili:" + bm.Groups[1].Value + (p.Length > 0 ? ":p" + p : "");
+                }
+            }
             string host = uri.DnsSafeHost.ToLowerInvariant();
             if (host.StartsWith("www.", StringComparison.Ordinal)) host = host.Substring(4);
             string path = uri.AbsolutePath.TrimEnd('/');
@@ -657,6 +906,18 @@ namespace YTDownload
         static string VideoId(Uri uri)
         {
             if (!IsYouTubeHost(uri)) return "";
+            if (IsVimeoHost(uri)) {
+                string vId, vHash;
+                if (TryExtractVimeoVideoId(uri, out vId, out vHash))
+                    return "vimeo:" + vId + (vHash.Length > 0 ? ":" + vHash : "");
+            }
+            if (IsBilibiliHost(uri)) {
+                var bm = Regex.Match(uri.AbsolutePath, @"\A/video/(BV[A-Za-z0-9]+|av\d+)", RegexOptions.IgnoreCase);
+                if (bm.Success) {
+                    string p = Regex.Match(uri.Query, @"(?:[?&])p=(\d+)").Groups[1].Value;
+                    return "bili:" + bm.Groups[1].Value + (p.Length > 0 ? ":p" + p : "");
+                }
+            }
             string host = uri.DnsSafeHost.ToLowerInvariant();
             string path = uri.AbsolutePath.TrimEnd('/');
             if (host == "youtu.be") {
@@ -811,21 +1072,35 @@ namespace YTDownload
                 return;
             }
 
+            string vimeoId, vimeoHash;
+            if (TryExtractVimeoVideoId(url, out vimeoId, out vimeoHash)) {
+                aggregate.Files.Add(DownloadVideo(request, url.AbsoluteUri, folder, "", null, vimeoId, seq, reportProgress, token));
+                return;
+            }
+
+            if (IsBilibiliHost(url) && Regex.IsMatch(url.Query, @"(?:[?&])p=\d+(?:&|\z)", RegexOptions.IgnoreCase)) {
+                aggregate.Files.Add(DownloadVideo(request, url.AbsoluteUri, folder, "", null, null, seq, reportProgress, token));
+                return;
+            }
+
+            string probeReferer;
+            string probeTargetUrl = ResolveMediaExtractorUrl(url.AbsoluteUri, out probeReferer);
             reportProgress(Loc.T("eng.checking_link"), -1);
             var probeArgs = BaseArguments();
-            probeArgs.AddRange(new[] { "--yes-playlist", "--flat-playlist", "--dump-single-json", "--skip-download", "--no-warnings", "--", url.AbsoluteUri });
+            if (!String.IsNullOrEmpty(probeReferer)) { probeArgs.Add("--referer"); probeArgs.Add(probeReferer); }
+            probeArgs.AddRange(new[] { "--yes-playlist", "--flat-playlist", "--dump-single-json", "--skip-download", "--no-warnings", "--", probeTargetUrl });
             string output = Runner.Run(Path.Combine(tools, "yt-dlp.exe"), probeArgs, null, log, token);
             var data = json.Deserialize<Dictionary<string, object>>(output);
             object items;
             if (data != null && data.TryGetValue("entries", out items) && items is IList) {
-                DownloadCollectionData(request, data, url, false, folder, reportProgress, aggregate, seq, token);
+                DownloadCollectionData(request, data, new Uri(probeTargetUrl), false, folder, reportProgress, aggregate, seq, token);
                 return;
             }
             if (data != null && (Flag(data, "is_live") || Text(data, "live_status") == "is_upcoming"))
                 throw new InvalidDataException(Loc.T("err.live_stream"));
             string knownTitle = data == null ? null : Text(data, "title");
             string knownId = data == null ? null : Text(data, "id");
-            aggregate.Files.Add(DownloadVideo(request, url.AbsoluteUri, folder, "", knownTitle, knownId, seq, reportProgress, token));
+            aggregate.Files.Add(DownloadVideo(request, probeTargetUrl, folder, "", knownTitle, knownId, seq, reportProgress, token));
         }
 
         void DownloadCollection(DownloadRequest request, Uri url, string folder,
@@ -1074,6 +1349,11 @@ namespace YTDownload
                 bool unavailable = (title == "[Deleted video]" || title == "[Private video]") &&
                     String.IsNullOrEmpty(Text(entry, "channel")) && String.IsNullOrEmpty(Text(entry, "uploader"));
                 string resolvedUrl = ResolveEntryUrl(entry, parentUri, id);
+                if (String.IsNullOrEmpty(id) && !String.IsNullOrEmpty(resolvedUrl)) {
+                    var bm = Regex.Match(resolvedUrl, @"bilibili\.com/video/(BV[A-Za-z0-9]+|av\d+).*?[?&]p=(\d+)", RegexOptions.IgnoreCase);
+                    if (bm.Success) id = bm.Groups[1].Value + "_p" + bm.Groups[2].Value;
+                    else id = resolvedUrl;
+                }
                 double durVal;
                 int durSec = Double.TryParse(Text(entry, "duration"), NumberStyles.Float, CultureInfo.InvariantCulture, out durVal) && durVal > 0
                     ? (int)Math.Round(durVal)
@@ -1131,26 +1411,33 @@ namespace YTDownload
             {
                 reportProgress(Loc.T("eng.fetching"), -1);
                 string downloader = Path.Combine(tools, "yt-dlp.exe");
+                string targetReferer;
+                string resolvedTargetUrl = ResolveMediaExtractorUrl(url, out targetReferer);
                 int effectiveHeight = EffectiveDownloadHeight(request.Height, request.Compression);
                 var downloadArgs = BaseArguments();
+                if (!String.IsNullOrEmpty(targetReferer)) {
+                    downloadArgs.Add("--referer");
+                    downloadArgs.Add(targetReferer);
+                }
                 downloadArgs.AddRange(new[] {
                     "--no-playlist", "--no-simulate",
-                    "--match-filter", "!is_live & live_status!=is_upcoming",
+                    "--match-filter", "!is_live & live_status!=?is_upcoming",
                     "--format", Selector(effectiveHeight, request.Format, request.NoAudio)
                 });
                 if (effectiveHeight > 0 && !IsAudio(request.Format)) {
                     downloadArgs.Add("--format-sort");
                     downloadArgs.Add("res:" + effectiveHeight.ToString(CultureInfo.InvariantCulture));
                 }
+                string fragConcurrency = !String.IsNullOrEmpty(targetReferer) ? "8" : "4";
                 downloadArgs.AddRange(new[] {
-                    "--concurrent-fragments", "4",
+                    "--concurrent-fragments", fragConcurrency,
                     "--merge-output-format", "mkv", "--windows-filenames", "--newline", "--progress",
                     "--progress-template", "download:YT_PROGRESS:%(progress._percent_str)s|%(progress._speed_str)s|%(progress._eta_str)s",
                     "--print", "before_dl:YTID:%(id)j",
                     "--print", "before_dl:YTTITLE:%(title)j",
                     "--print", "after_move:YTFILE:%(filepath)s",
                     "--output", Path.Combine(scratch, "source.%(ext)s"),
-                    "--", url
+                    "--", resolvedTargetUrl
                 });
 
                 Action<string> onDownloadOutput = delegate(string line) {

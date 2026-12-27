@@ -31,7 +31,8 @@ namespace YTDownload
         public string ScopedUrl;
         public string Title;
         public string Subtitle;
-        public Bitmap Thumbnail;
+        readonly object thumbSync = new object();
+        Bitmap thumbnail;
         public int DurationSeconds;
         public int PlaylistCount;
         public long TotalDurationSeconds;
@@ -42,6 +43,33 @@ namespace YTDownload
         public bool Scanning;
         public bool TabEmpty;
         public bool Loaded;
+
+        public bool HasThumbnail
+        {
+            get { lock (thumbSync) { return thumbnail != null; } }
+        }
+
+        public void SetThumbnail(Bitmap next)
+        {
+            if (next == null) return;
+            lock (thumbSync) {
+                thumbnail = next;
+            }
+        }
+
+        public bool TryDrawThumbnail(Graphics g, Rectangle dest)
+        {
+            lock (thumbSync) {
+                if (thumbnail == null) return false;
+                try {
+                    g.DrawImage(thumbnail, dest);
+                    return true;
+                } catch {
+                    thumbnail = null;
+                    return false;
+                }
+            }
+        }
 
         public static string FormatDuration(int seconds)
         {
@@ -177,14 +205,15 @@ namespace YTDownload
     // Async preview & progressive channel/playlist scanner with live total size estimation.
     internal sealed class LinkPreviewService
     {
-        const int MaxCacheEntries = 96;
+        const int MaxCacheEntries = 512;
         const int MaxAutoFetchPerBatch = 16;
+        const string BrowserUserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
         static readonly object CacheLock = new object();
         static readonly Dictionary<string, LinkPreviewItem> Cache = new Dictionary<string, LinkPreviewItem>(StringComparer.OrdinalIgnoreCase);
         static readonly Dictionary<string, CachedCollectionInfo> CompletedCollections = new Dictionary<string, CachedCollectionInfo>(StringComparer.OrdinalIgnoreCase);
         static readonly LinkedList<string> Lru = new LinkedList<string>();
-        static readonly SemaphoreSlim Gate = new SemaphoreSlim(3, 3);
+        static readonly SemaphoreSlim Gate = new SemaphoreSlim(4, 4);
         static readonly Regex LengthSecondsRegex = new Regex(@"""lengthSeconds""\s*:\s*""(\d+)""", RegexOptions.Compiled);
         static readonly Regex OgTitleRegex = new Regex(@"<meta\s+property=""og:title""\s+content=""([^""]+)""", RegexOptions.IgnoreCase | RegexOptions.Compiled);
         static readonly Regex OgImageRegex = new Regex(@"<meta\s+property=""og:image""\s+content=""([^""]+)""", RegexOptions.IgnoreCase | RegexOptions.Compiled);
@@ -215,18 +244,23 @@ namespace YTDownload
 
         public static LinkPreviewItem GetOrCreatePlaceholder(string url, ChannelTabScope scope)
         {
+            string cleanUrl = Engine.NormalizeBilibiliUrlString(url);
             bool isChannel, isPlaylist;
-            string scopedKey = BuildScopedUrl(url, scope, out isChannel, out isPlaylist);
+            string scopedKey = BuildScopedUrl(cleanUrl, scope, out isChannel, out isPlaylist);
             lock (CacheLock) {
                 LinkPreviewItem cached;
-                if (Cache.TryGetValue(scopedKey, out cached)) return cached;
-                var uri = new Uri(url);
+                if (Cache.TryGetValue(scopedKey, out cached)) {
+                    Lru.Remove(scopedKey);
+                    Lru.AddLast(scopedKey);
+                    return cached;
+                }
+                var uri = new Uri(cleanUrl);
                 string vid = ExtractYouTubeVideoId(uri);
                 string fallbackTitle = vid.Length > 0 ? vid : CleanPathTitle(uri);
                 string host = uri.DnsSafeHost.ToLowerInvariant();
                 if (host.StartsWith("www.", StringComparison.Ordinal)) host = host.Substring(4);
                 var item = new LinkPreviewItem {
-                    Url = url,
+                    Url = cleanUrl,
                     ScopedUrl = scopedKey,
                     Title = fallbackTitle,
                     Subtitle = host,
@@ -237,11 +271,8 @@ namespace YTDownload
                 if (Cache.Count >= MaxCacheEntries && Lru.First != null) {
                     string oldest = Lru.First.Value;
                     Lru.RemoveFirst();
-                    LinkPreviewItem evicted;
-                    if (Cache.TryGetValue(oldest, out evicted)) {
-                        Cache.Remove(oldest);
-                        if (evicted.Thumbnail != null) { try { evicted.Thumbnail.Dispose(); } catch { } }
-                    }
+                    // Do not Dispose evicted Bitmaps directly so active UI cards can never paint a disposed GDI+ handle
+                    Cache.Remove(oldest);
                 }
                 Cache[scopedKey] = item;
                 Lru.AddLast(scopedKey);
@@ -305,8 +336,8 @@ namespace YTDownload
                     oembedEndpoint = "https://soundcloud.com/oembed?format=json&url=" + Uri.EscapeDataString(item.Url);
             }
 
-            if (oembedEndpoint != null) {
-                string jsonText = DownloadText(oembedEndpoint, 3500, 65536);
+            if (oembedEndpoint != null && !token.IsCancellationRequested) {
+                string jsonText = DownloadText(oembedEndpoint, 3500, 65536, token);
                 if (!String.IsNullOrEmpty(jsonText)) {
                     try {
                         var serializer = new JavaScriptSerializer();
@@ -315,30 +346,31 @@ namespace YTDownload
                             string t = DictText(data, "title");
                             string a = DictText(data, "author_name");
                             string th = DictText(data, "thumbnail_url");
+                            string html = DictText(data, "html");
                             int dur = DictInt(data, "duration");
                             int w = DictInt(data, "width"), h = DictInt(data, "height");
+                            if (!String.IsNullOrWhiteSpace(html) && Engine.IsVimeoHost(uri))
+                                Engine.CacheVimeoPlayerFromOembedHtml(item.Url, html);
                             if (!String.IsNullOrWhiteSpace(t)) item.Title = t.Trim();
                             if (!String.IsNullOrWhiteSpace(a)) item.Subtitle = a.Trim();
                             if (dur > 0) item.DurationSeconds = dur;
-                            if (h >= 144 && !Engine.IsYouTubeHost(uri)) {
+                            if (h >= 144 && !Engine.IsYouTubeHost(uri) && !Engine.IsVimeoHost(uri)) {
                                 lock (item.Streams) {
                                     if (item.Streams.Count == 0)
                                         item.Streams.Add(new VideoStreamRes { Width = w, Height = h, Label = h.ToString(CultureInfo.InvariantCulture) + "p" });
                                 }
                             }
                             if (thumbUrl == null && !String.IsNullOrWhiteSpace(th)) thumbUrl = th.Trim();
+                            if (onPartialUpdate != null) onPartialUpdate();
                         }
                     } catch { }
                 }
             }
 
             if (!String.IsNullOrEmpty(thumbUrl) && !token.IsCancellationRequested) {
-                Bitmap bmp = DownloadScaledThumbnail(thumbUrl, 176, 100, 4000);
+                Bitmap bmp = DownloadScaledThumbnail(thumbUrl, 176, 100, 4000, token);
                 if (bmp != null) {
-                    lock (CacheLock) {
-                        if (item.Thumbnail != null) { try { item.Thumbnail.Dispose(); } catch { } }
-                        item.Thumbnail = bmp;
-                    }
+                    item.SetThumbnail(bmp);
                     if (onPartialUpdate != null) onPartialUpdate();
                 }
             }
@@ -346,13 +378,15 @@ namespace YTDownload
             if (token.IsCancellationRequested) return;
 
             if (ytVid.Length > 0) {
-                PopulateYouTubeStreamsAndDuration(item, ytVid);
+                PopulateYouTubeStreamsAndDuration(item, ytVid, token);
+                if (token.IsCancellationRequested) return;
                 if ((item.Streams.Count == 0 || item.DurationSeconds == 0) && !String.IsNullOrEmpty(ToolsFolder))
-                    PopulateFallbackViaYtDlp(item, token);
-            } else if (item.DurationSeconds == 0 && !String.IsNullOrEmpty(ToolsFolder)) {
-                PopulateFallbackViaYtDlp(item, token);
+                    PopulateFallbackViaYtDlp(item, onPartialUpdate, token);
+            } else if ((item.DurationSeconds == 0 || item.Streams.Count == 0 || !item.HasThumbnail) && !String.IsNullOrEmpty(ToolsFolder)) {
+                PopulateFallbackViaYtDlp(item, onPartialUpdate, token);
             }
 
+            if (token.IsCancellationRequested) return;
             item.Loaded = true;
         }
 
@@ -362,7 +396,7 @@ namespace YTDownload
             string scoped = !String.IsNullOrEmpty(item.ScopedUrl) ? item.ScopedUrl : item.Url;
 
             // Stage 1 (~350ms): Fetch og:title & og:image from page header so channel/playlist name & avatar appear immediately!
-            string headerHtml = DownloadText(scoped, 3500, 220 * 1024);
+            string headerHtml = DownloadText(scoped, 3500, 220 * 1024, token);
             if (!String.IsNullOrEmpty(headerHtml)) {
                 var tm = OgTitleRegex.Match(headerHtml);
                 if (tm.Success) {
@@ -374,13 +408,8 @@ namespace YTDownload
                 var im = OgImageRegex.Match(headerHtml);
                 if (im.Success && !token.IsCancellationRequested) {
                     string imgUrl = WebUtility.HtmlDecode(im.Groups[1].Value).Trim();
-                    Bitmap bmp = DownloadScaledThumbnail(imgUrl, 176, 100, 3500);
-                    if (bmp != null) {
-                        lock (CacheLock) {
-                            if (item.Thumbnail != null) { try { item.Thumbnail.Dispose(); } catch { } }
-                            item.Thumbnail = bmp;
-                        }
-                    }
+                    Bitmap bmp = DownloadScaledThumbnail(imgUrl, 176, 100, 3500, token);
+                    if (bmp != null) item.SetThumbnail(bmp);
                 }
                 if (onPartialUpdate != null) onPartialUpdate();
             }
@@ -505,14 +534,9 @@ namespace YTDownload
                         if (!token.IsCancellationRequested && (proc.ExitCode == 0 || item.PlaylistCount > 0))
                             completedCleanly = true;
 
-                        if (item.Thumbnail == null && firstThumbId != null && !token.IsCancellationRequested) {
-                            Bitmap fallbackThumb = DownloadScaledThumbnail("https://i.ytimg.com/vi/" + firstThumbId + "/mqdefault.jpg", 176, 100, 3500);
-                            if (fallbackThumb != null) {
-                                lock (CacheLock) {
-                                    if (item.Thumbnail == null) item.Thumbnail = fallbackThumb;
-                                    else fallbackThumb.Dispose();
-                                }
-                            }
+                        if (!item.HasThumbnail && firstThumbId != null && !token.IsCancellationRequested) {
+                            Bitmap fallbackThumb = DownloadScaledThumbnail("https://i.ytimg.com/vi/" + firstThumbId + "/mqdefault.jpg", 176, 100, 3500, token);
+                            if (fallbackThumb != null) item.SetThumbnail(fallbackThumb);
                         }
                     }
                 }
@@ -540,9 +564,10 @@ namespace YTDownload
             item.Loaded = true;
         }
 
-        static void PopulateYouTubeStreamsAndDuration(LinkPreviewItem item, string videoId)
+        static void PopulateYouTubeStreamsAndDuration(LinkPreviewItem item, string videoId, CancellationToken token)
         {
-            string html = DownloadText("https://www.youtube.com/watch?v=" + videoId + "&hl=en", 6000, 1800 * 1024);
+            string html = DownloadText("https://www.youtube.com/watch?v=" + videoId + "&hl=en", 6000, 1800 * 1024, token);
+            if (token.IsCancellationRequested) return;
             ParseYouTubeWatchHtml(item, html);
         }
 
@@ -636,46 +661,112 @@ namespace YTDownload
             return null;
         }
 
-        static void PopulateFallbackViaYtDlp(LinkPreviewItem item, CancellationToken token)
+        static string UnquoteJsonString(string raw)
+        {
+            if (String.IsNullOrWhiteSpace(raw)) return "";
+            string trimmed = raw.Trim();
+            if (trimmed == "null" || trimmed == "NA" || trimmed == "\"NA\"") return "";
+            if (trimmed.Length >= 2 && trimmed[0] == '"' && trimmed[trimmed.Length - 1] == '"') {
+                try { return new JavaScriptSerializer().Deserialize<string>(trimmed) ?? ""; }
+                catch { return trimmed.Substring(1, trimmed.Length - 2); }
+            }
+            return trimmed;
+        }
+
+        static void PopulateFallbackViaYtDlp(LinkPreviewItem item, Action onPartialUpdate, CancellationToken token)
         {
             try {
                 string exe = Path.Combine(ToolsFolder, "yt-dlp.exe");
                 if (!File.Exists(exe)) return;
+                string referer;
+                string targetUrl = Engine.ResolveMediaExtractorUrl(item.Url, out referer);
+                var args = new List<string> {
+                    "--ignore-config", "--no-plugin-dirs", "--no-playlist", "--skip-download", "--no-warnings"
+                };
+                string deno = Path.Combine(ToolsFolder, "deno.exe");
+                if (File.Exists(deno)) { args.Add("--js-runtimes"); args.Add("deno:" + deno); }
+                if (!String.IsNullOrEmpty(referer)) { args.Add("--referer"); args.Add(referer); }
+                args.AddRange(new[] {
+                    "--print", "YTDUR:%(duration)s",
+                    "--print", "YTW:%(width)s",
+                    "--print", "YTH:%(height)s",
+                    "--print", "YTTITLE:%(title)j",
+                    "--print", "YTUP:%(uploader)j",
+                    "--print", "YTTHUMB:%(thumbnail)j",
+                    "--", targetUrl
+                });
+
+                string thumbCandidate = "";
                 using (var linked = CancellationTokenSource.CreateLinkedTokenSource(token)) {
-                    linked.CancelAfter(6500);
-                    string outText = Runner.Run(exe, new[] {
-                        "--ignore-config", "--no-playlist", "--skip-download", "--no-warnings",
-                        "--print", "%(duration)s|%(width)s|%(height)s|%(title)j", "--", item.Url
-                    }, null, null, linked.Token).Trim();
-                    int nl = outText.IndexOfAny(new[] { '\r', '\n' });
-                    if (nl >= 0) outText = outText.Substring(0, nl);
-                    string[] parts = outText.Split(new[] { '|' }, 4);
-                    if (parts.Length >= 3) {
-                        double dur;
-                        if (Double.TryParse(parts[0], NumberStyles.Float, CultureInfo.InvariantCulture, out dur) && dur > 0)
-                            item.DurationSeconds = (int)Math.Round(dur);
-                        int w, h;
-                        Int32.TryParse(parts[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out w);
-                        if (Int32.TryParse(parts[2], NumberStyles.Integer, CultureInfo.InvariantCulture, out h) && h >= 120) {
-                            lock (item.Streams) {
-                                item.Streams.Clear();
-                                item.Streams.Add(new VideoStreamRes { Width = w, Height = h, Label = h.ToString(CultureInfo.InvariantCulture) + "p" });
-                            }
+                    linked.CancelAfter(9000);
+                    string outText = Runner.Run(exe, args, null, null, linked.Token);
+                    if (token.IsCancellationRequested) return;
+                    int w = 0, h = 0;
+                    foreach (string rawLine in outText.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries)) {
+                        string line = rawLine.Trim();
+                        if (line.StartsWith("YTDUR:", StringComparison.Ordinal)) {
+                            double dur;
+                            if (Double.TryParse(line.Substring(6).Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out dur) && dur > 0)
+                                item.DurationSeconds = (int)Math.Round(dur);
+                        } else if (line.StartsWith("YTW:", StringComparison.Ordinal)) {
+                            Int32.TryParse(line.Substring(4).Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out w);
+                        } else if (line.StartsWith("YTH:", StringComparison.Ordinal)) {
+                            Int32.TryParse(line.Substring(4).Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out h);
+                        } else if (line.StartsWith("YTTITLE:", StringComparison.Ordinal)) {
+                            string t = UnquoteJsonString(line.Substring(8));
+                            if (!String.IsNullOrWhiteSpace(t)) item.Title = t.Trim();
+                        } else if (line.StartsWith("YTUP:", StringComparison.Ordinal)) {
+                            string u = UnquoteJsonString(line.Substring(5));
+                            if (!String.IsNullOrWhiteSpace(u)) item.Subtitle = u.Trim();
+                        } else if (line.StartsWith("YTTHUMB:", StringComparison.Ordinal)) {
+                            thumbCandidate = UnquoteJsonString(line.Substring(8)).Trim();
                         }
+                    }
+                    if (h >= 120) {
+                        lock (item.Streams) {
+                            item.Streams.Clear();
+                            item.Streams.Add(new VideoStreamRes { Width = w, Height = h, Label = h.ToString(CultureInfo.InvariantCulture) + "p" });
+                        }
+                    }
+                }
+
+                if (!item.HasThumbnail && !String.IsNullOrEmpty(thumbCandidate) && !token.IsCancellationRequested) {
+                    Bitmap bmp = DownloadScaledThumbnail(thumbCandidate, 176, 100, 4000, token);
+                    if (bmp != null) {
+                        item.SetThumbnail(bmp);
+                        if (onPartialUpdate != null) onPartialUpdate();
                     }
                 }
             } catch { }
         }
 
-        static string DownloadText(string url, int timeoutMs, int maxBytes)
+        static string NormalizeThumbnailUrl(string url)
+        {
+            if (String.IsNullOrWhiteSpace(url)) return "";
+            string u = url.Trim();
+            if (u.StartsWith("//", StringComparison.Ordinal)) u = "https:" + u;
+            else if (u.StartsWith("http://", StringComparison.OrdinalIgnoreCase) &&
+                     u.IndexOf(".hdslb.com/", StringComparison.OrdinalIgnoreCase) > 0) {
+                u = "https://" + u.Substring(7);
+            }
+            if (u.IndexOf(".hdslb.com/", StringComparison.OrdinalIgnoreCase) > 0) {
+                int atIdx = u.IndexOf('@');
+                if (atIdx > 0) u = u.Substring(0, atIdx);
+            }
+            return u;
+        }
+
+        static string DownloadText(string url, int timeoutMs, int maxBytes, CancellationToken token)
         {
             try {
+                if (token.IsCancellationRequested) return null;
                 var req = (HttpWebRequest)WebRequest.Create(url);
                 req.Method = "GET";
                 req.Timeout = timeoutMs;
                 req.ReadWriteTimeout = timeoutMs;
                 req.AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate;
-                req.UserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) YTDownload/3.0";
+                req.UserAgent = BrowserUserAgent;
+                using (token.Register(delegate { try { req.Abort(); } catch { } }))
                 using (var resp = (HttpWebResponse)req.GetResponse())
                 using (var stream = resp.GetResponseStream()) {
                     if (stream == null) return null;
@@ -683,6 +774,7 @@ namespace YTDownload
                     byte[] buf = new byte[8192];
                     int read, total = 0;
                     while ((read = stream.Read(buf, 0, buf.Length)) > 0) {
+                        if (token.IsCancellationRequested) return null;
                         total += read;
                         ms.Write(buf, 0, read);
                         if (total >= maxBytes) break;
@@ -692,14 +784,19 @@ namespace YTDownload
             } catch { return null; }
         }
 
-        static Bitmap DownloadScaledThumbnail(string url, int targetW, int targetH, int timeoutMs)
+        static Bitmap DownloadScaledThumbnail(string url, int targetW, int targetH, int timeoutMs, CancellationToken token)
         {
             try {
-                var req = (HttpWebRequest)WebRequest.Create(url);
+                string cleanUrl = NormalizeThumbnailUrl(url);
+                if (cleanUrl.Length == 0 || token.IsCancellationRequested) return null;
+                var req = (HttpWebRequest)WebRequest.Create(cleanUrl);
                 req.Method = "GET";
                 req.Timeout = timeoutMs;
                 req.ReadWriteTimeout = timeoutMs;
-                req.UserAgent = "Mozilla/5.0 YTDownload/3.0";
+                req.UserAgent = BrowserUserAgent;
+                if (cleanUrl.IndexOf(".hdslb.com/", StringComparison.OrdinalIgnoreCase) > 0)
+                    req.Referer = "https://www.bilibili.com/";
+                using (token.Register(delegate { try { req.Abort(); } catch { } }))
                 using (var resp = (HttpWebResponse)req.GetResponse())
                 using (var stream = resp.GetResponseStream()) {
                     if (stream == null) return null;
@@ -707,8 +804,9 @@ namespace YTDownload
                     byte[] buf = new byte[8192];
                     int read, total = 0;
                     while ((read = stream.Read(buf, 0, buf.Length)) > 0) {
+                        if (token.IsCancellationRequested) return null;
                         total += read;
-                        if (total > 768 * 1024) return null;
+                        if (total > 1536 * 1024) return null;
                         ms.Write(buf, 0, read);
                     }
                     ms.Position = 0;
@@ -952,39 +1050,46 @@ namespace YTDownload
 
         protected override void OnPaint(PaintEventArgs e)
         {
-            OnPaintBackground(e);
-            e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+            try {
+                OnPaintBackground(e);
+                e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
 
-            for (int i = 0; i < items.Count; i++) {
-                var card = CardBounds(i);
-                if (card.Right < 0 || card.Left > Width) continue;
-                var item = items[i];
-                bool hovered = i == hoverCard;
+                for (int i = 0; i < items.Count; i++) {
+                    var card = CardBounds(i);
+                    if (card.Right < 0 || card.Left > Width) continue;
+                    var item = items[i];
+                    if (item == null) continue;
+                    bool hovered = i == hoverCard;
 
-                using (var path = Theme.RoundedRect(card, UiScale.S(9))) {
-                    using (var fill = new SolidBrush(hovered ? Color.FromArgb(20, 28, 44) : Theme.InputBg))
-                        e.Graphics.FillPath(fill, path);
-                    using (var pen = new Pen(hovered ? Theme.InputBorderHover : Theme.InputBorder, 1F))
-                        e.Graphics.DrawPath(pen, path);
-                }
-
-                // 16:9 Thumbnail
-                var thumbRect = new Rectangle(card.X + UiScale.S(6), card.Y + (card.Height - thumbH) / 2, thumbW, thumbH);
-                using (var thumbPath = Theme.RoundedRect(thumbRect, UiScale.S(6))) {
-                    if (item.Thumbnail != null) {
-                        var state = e.Graphics.Save();
-                        e.Graphics.SetClip(thumbPath);
-                        e.Graphics.InterpolationMode = InterpolationMode.HighQualityBicubic;
-                        e.Graphics.DrawImage(item.Thumbnail, thumbRect);
-                        e.Graphics.Restore(state);
-                    } else {
-                        using (var ph = new LinearGradientBrush(thumbRect, Color.FromArgb(24, 34, 54), Color.FromArgb(17, 24, 39), 45F))
-                            e.Graphics.FillPath(ph, thumbPath);
-                        DrawPlayPlaceholder(e.Graphics, thumbRect, item.IsPlaylist);
+                    using (var path = Theme.RoundedRect(card, UiScale.S(9))) {
+                        using (var fill = new SolidBrush(hovered ? Color.FromArgb(20, 28, 44) : Theme.InputBg))
+                            e.Graphics.FillPath(fill, path);
+                        using (var pen = new Pen(hovered ? Theme.InputBorderHover : Theme.InputBorder, 1F))
+                            e.Graphics.DrawPath(pen, path);
                     }
-                    using (var border = new Pen(Color.FromArgb(50, 255, 255, 255), 1F))
-                        e.Graphics.DrawPath(border, thumbPath);
-                }
+
+                    // 16:9 Thumbnail (thread-safe against concurrent preview fetches & cache updates)
+                    var thumbRect = new Rectangle(card.X + UiScale.S(6), card.Y + (card.Height - thumbH) / 2, thumbW, thumbH);
+                    using (var thumbPath = Theme.RoundedRect(thumbRect, UiScale.S(6))) {
+                        bool drewThumb = false;
+                        if (item.HasThumbnail) {
+                            var state = e.Graphics.Save();
+                            try {
+                                e.Graphics.SetClip(thumbPath);
+                                e.Graphics.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                                drewThumb = item.TryDrawThumbnail(e.Graphics, thumbRect);
+                            } finally {
+                                e.Graphics.Restore(state);
+                            }
+                        }
+                        if (!drewThumb) {
+                            using (var ph = new LinearGradientBrush(thumbRect, Color.FromArgb(24, 34, 54), Color.FromArgb(17, 24, 39), 45F))
+                                e.Graphics.FillPath(ph, thumbPath);
+                            DrawPlayPlaceholder(e.Graphics, thumbRect, item.IsPlaylist);
+                        }
+                        using (var border = new Pen(Color.FromArgb(50, 255, 255, 255), 1F))
+                            e.Graphics.DrawPath(border, thumbPath);
+                    }
 
                 // Top-left subtle #index pill on thumbnail
                 string idxText = "#" + (i + 1).ToString(CultureInfo.InvariantCulture);
@@ -1065,13 +1170,16 @@ namespace YTDownload
                         using (var rf = new SolidBrush(Theme.DangerHoverBg))
                             e.Graphics.FillPath(rf, rp);
                     }
-                    using (var pen = new Pen(hoverRemove ? Theme.DangerText : Theme.TextMuted, Math.Max(1.5F, 1.5F * UiScale.Factor))) {
-                        pen.StartCap = pen.EndCap = LineCap.Round;
-                        int cx = rb.X + rb.Width / 2, cy = rb.Y + rb.Height / 2, d = UiScale.S(3);
-                        e.Graphics.DrawLine(pen, cx - d, cy - d, cx + d, cy + d);
-                        e.Graphics.DrawLine(pen, cx + d, cy - d, cx - d, cy + d);
+                        using (var pen = new Pen(hoverRemove ? Theme.DangerText : Theme.TextMuted, Math.Max(1.5F, 1.5F * UiScale.Factor))) {
+                            pen.StartCap = pen.EndCap = LineCap.Round;
+                            int cx = rb.X + rb.Width / 2, cy = rb.Y + rb.Height / 2, d = UiScale.S(3);
+                            e.Graphics.DrawLine(pen, cx - d, cy - d, cx + d, cy + d);
+                            e.Graphics.DrawLine(pen, cx + d, cy - d, cx - d, cy + d);
+                        }
                     }
                 }
+            } catch {
+                // Never allow GDI+ transient exceptions to poison the WinForms control into a Red-X state
             }
         }
 

@@ -1,6 +1,6 @@
 # AGENTS.md — AI Agent & Developer Architecture Guide
 
-This document provides a concise, machine-friendly blueprint of **YTDownload 3.2** so AI coding agents and contributors can navigate, modify, build, and verify both native desktop editions without guesswork.
+This document provides a concise, machine-friendly blueprint of **YTDownload 3.3** so AI coding agents and contributors can navigate, modify, build, and verify both native desktop editions without guesswork.
 
 ## 1. Product Philosophy
 - **Zero clutter, zero setup:** A clean, standalone portable desktop video, playlist & full-channel downloader with bundled media tools (`yt-dlp`, `ffmpeg`, `ffprobe`, `deno`) and zero runtime dependencies for end users.
@@ -37,6 +37,7 @@ YTDownload/
 ## 3. Core Technical Invariants (Keep in Sync Across Both Platforms)
 1. **Offline Glued Multi-URL & Channel Scope Parser (`Engine.ExtractUrls` / `URLParser.extractUrls` + `ApplyChannelTabScope`):**
    - Splits arbitrarily glued links with zero spaces, bare domains, and mixed surrounding text while deduplicating canonical IDs.
+   - Normalizes international Bilibili URLs (`bilibili.com/<locale>/video/BV...` -> `www.bilibili.com/video/BV...`, preserving `?p=` episodes and expanding multi-part anthologies), resolves public & unlisted Vimeo URLs through Vimeo's oEmbed `player.vimeo.com/video/<id>?app_id=122963` endpoint (no Vimeo login required), and uses optional filter semantics (`!is_live & live_status!=?is_upcoming`) across all non-YouTube extractors.
    - Detects YouTube channel URLs (`/@handle`, `/channel/UC...`, `/c/...`, `/user/...`) and scopes them via the `Channel:` selector (`Videos only` -> `/videos` by default, `Shorts only` -> `/shorts`, `Streams only` -> `/streams`, or `All`).
 2. **Progressive Channel Scanner & Live Total Size Estimator (`PreviewService` + `SizeEstimator`):**
    - Streams `yt-dlp --yes-playlist --flat-playlist --lazy-playlist -j` line-by-line so channels with 2,000+ videos begin displaying counts and `~MB / ~GB` estimates within ~1.8 seconds, caching completed entry lists so clicking `Download` skips re-scanning.
