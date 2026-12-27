@@ -680,18 +680,6 @@ namespace YTDownload
             if (!Uri.TryCreate(normalized, UriKind.Absolute, out uri) ||
                 (uri.Scheme != "https" && uri.Scheme != "http") || !String.IsNullOrEmpty(uri.UserInfo))
                 throw new ArgumentException(Loc.T("err.full_url"));
-            if (IsVimeoHost(uri)) {
-                string vId, vHash;
-                if (TryExtractVimeoVideoId(uri, out vId, out vHash))
-                    return "vimeo:" + vId + (vHash.Length > 0 ? ":" + vHash : "");
-            }
-            if (IsBilibiliHost(uri)) {
-                var bm = Regex.Match(uri.AbsolutePath, @"\A/video/(BV[A-Za-z0-9]+|av\d+)", RegexOptions.IgnoreCase);
-                if (bm.Success) {
-                    string p = Regex.Match(uri.Query, @"(?:[?&])p=(\d+)").Groups[1].Value;
-                    return "bili:" + bm.Groups[1].Value + (p.Length > 0 ? ":p" + p : "");
-                }
-            }
             string host = uri.DnsSafeHost.ToLowerInvariant();
             if (String.IsNullOrEmpty(host) || host.IndexOf('.') < 0 || host == "localhost")
                 throw new ArgumentException(Loc.T("err.valid_url"));
@@ -906,18 +894,6 @@ namespace YTDownload
         static string VideoId(Uri uri)
         {
             if (!IsYouTubeHost(uri)) return "";
-            if (IsVimeoHost(uri)) {
-                string vId, vHash;
-                if (TryExtractVimeoVideoId(uri, out vId, out vHash))
-                    return "vimeo:" + vId + (vHash.Length > 0 ? ":" + vHash : "");
-            }
-            if (IsBilibiliHost(uri)) {
-                var bm = Regex.Match(uri.AbsolutePath, @"\A/video/(BV[A-Za-z0-9]+|av\d+)", RegexOptions.IgnoreCase);
-                if (bm.Success) {
-                    string p = Regex.Match(uri.Query, @"(?:[?&])p=(\d+)").Groups[1].Value;
-                    return "bili:" + bm.Groups[1].Value + (p.Length > 0 ? ":p" + p : "");
-                }
-            }
             string host = uri.DnsSafeHost.ToLowerInvariant();
             string path = uri.AbsolutePath.TrimEnd('/');
             if (host == "youtu.be") {

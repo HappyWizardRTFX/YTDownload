@@ -16,9 +16,12 @@ namespace YTDownload
             var cyr = Engine.ExtractUrls("дивисьhttps://youtu.be/dQw4w9WgXcQкрутевідео");
             Require(cyr.Urls.Count == 1 && cyr.Urls[0] == "https://youtu.be/dQw4w9WgXcQ", "Surrounding Cyrillic stripped cleanly");
 
-            var bili = Engine.ExtractUrls("https://www.bilibili.com/en/video/BV1to1VY3E39/?spm_id_from=333.1387.collection.video_card.click&p=2");
-            Require(bili.Urls.Count == 1 && bili.Urls[0] == "https://www.bilibili.com/video/BV1to1VY3E39?p=2",
-                "Bilibili international /en/video/ path normalizes to /video/ while preserving ?p= episode index");
+            var bili = Engine.ExtractUrls("https://www.bilibili.com/en/video/BV1to1VY3E39/?spm_id_from=333.1387.collection.video_card.click&p=2 https://www.bilibili.com/video/BV1sh4y1278M https://vimeo.com/266717949");
+            Require(bili.Urls.Count == 3 &&
+                bili.Urls[0] == "https://www.bilibili.com/video/BV1to1VY3E39?p=2" &&
+                bili.Urls[1] == "https://www.bilibili.com/video/BV1sh4y1278M" &&
+                bili.Urls[2] == "https://vimeo.com/266717949",
+                "Bilibili (/en/video/ and /video/) and Vimeo URLs validate and extract idempotently");
             string vimId, vimHash;
             Require(Engine.TryExtractVimeoVideoId(new Uri("https://vimeo.com/266717949/ab12cd34"), out vimId, out vimHash) &&
                 vimId == "266717949" && vimHash == "ab12cd34" &&
