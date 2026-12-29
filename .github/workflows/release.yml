@@ -41,13 +41,17 @@ jobs:
           Copy-Item .\LICENSE -Destination "$stage\LICENSE.txt" -Force
 
           @"
-          YTDownload 3.3 — Video, Channel & Live Queue Studio (Windows 10/11 x64)
+          YTDownload 3.4 — Video, Channel & Live Queue Studio (Windows 10/11 x64)
           =======================================================================
           Launch: double-click YTDownload.exe.
           Portable app — keep the 'tools' folder next to YTDownload.exe.
+          Optional: place a Netscape cookies.txt next to YTDownload.exe if a site requires sign-in.
           "@ | Set-Content -Path "$stage\README.txt" -Encoding UTF8
 
-          curl.exe -fsSL "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe" -o "$tools\yt-dlp.exe"
+          curl.exe -fsSL "https://github.com/yt-dlp/yt-dlp-nightly-builds/releases/latest/download/yt-dlp.exe" -o "$tools\yt-dlp.exe"
+          if ($LASTEXITCODE -ne 0) {
+            curl.exe -fsSL "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe" -o "$tools\yt-dlp.exe"
+          }
 
           curl.exe -fsSL "https://github.com/yt-dlp/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip" -o ffmpeg.zip
           7z x ffmpeg.zip -offmpeg_unz | Out-Null
@@ -122,10 +126,10 @@ jobs:
         run: |
           TAG_NAME="${GITHUB_REF_NAME}"
           if [[ ! "${TAG_NAME}" =~ ^v ]]; then
-            TAG_NAME="v3.3.0"
+            TAG_NAME="v3.4.0"
           fi
           NOTES=$(cat <<'EOF'
-          ## YTDownload 3.3 — Full Bilibili & Vimeo Support + Thread-Safe Preview Cards
+          ## YTDownload 3.4 — Auto-Cleaning Queue, Always-Clickable Nightly Engine Updates & YouTube 429 Protection
 
           **One-click portable downloads — nothing extra to install (`yt-dlp`, `FFmpeg`, and `Deno` are bundled inside):**
 
@@ -133,10 +137,11 @@ jobs:
           - **macOS (Apple Silicon M1–M4 & Intel Universal):** Download **`YTDownload-macOS-Universal.dmg`**, open it, and drag **`YTDownload.app`** to `Applications`.
             *(First launch on macOS: right-click `YTDownload.app` → **Open**, or run `xattr -cr /Applications/YTDownload.app` once.)*
 
-          ### What's New in 3.3
-          - **Full Bilibili Support (`bilibili.com` & `b23.tv`):** Automatically normalizes international `/en/video/BV...` links, downloads single videos and multi-part `p1 / p2 / p3` anthologies, renders Bilibili thumbnails & metadata in previews, and fixes `--match-filter` (`live_status!=?is_upcoming`) across all non-YouTube sites.
-          - **Full Vimeo Support Without Login (`vimeo.com`):** Resolves public and unlisted Vimeo links automatically through Vimeo's authenticated embed player endpoint (`player.vimeo.com/video/<id>?app_id=122963`) with 8-way parallel HLS fragment downloads — no Vimeo account or cookies required.
-          - **Zero-Crash Preview Switching:** Eliminates GDI+ bitmap disposal races and cancellation cache poisoning when rapidly switching between Bilibili, Vimeo, and YouTube links.
+          ### What's New in 3.4
+          - **Auto-Cleaning Queue (`✓ Done` Auto-Remove):** Completed downloads are automatically removed from the Download Queue and `queue.json` so only active, waiting, and failed links remain. Legacy finished entries are automatically pruned on startup.
+          - **One-Click Failed Retry & Per-Item Error Tooltips:** Click **`Download`** to retry failed queue items automatically, click any red **`! Error`** pill to re-queue a single item, and edit Quality / Folder directly on failed items.
+          - **Always-Clickable `Update Engine` + Nightly Support:** Clicking **`Update Engine`** now always works (even when previously marked up-to-date) and checks/updates against both official `yt-dlp` stable and `yt-dlp-nightly-builds`.
+          - **YouTube `HTTP 429` Rate-Limit Protection & Optional `cookies.txt`:** Bulk pastes use lightweight oEmbed + CDN previews (no watch-page HTML storm), requests are politely paced (`--sleep-requests 1`), a 3-strike 429 circuit breaker pauses safely without burning through your queue, and placing an optional `cookies.txt` next to `YTDownload.exe` (or in `~/Library/Application Support/YTDownload/` on macOS) is automatically detected.
           EOF
           )
           if gh release view "${TAG_NAME}" >/dev/null 2>&1; then
@@ -145,12 +150,12 @@ jobs:
               release-assets/YTDownload-macOS-Universal.dmg \
               release-assets/YTDownload-macOS-Universal.zip \
               --clobber
-            gh release edit "${TAG_NAME}" --title "YTDownload 3.3 — Windows & macOS" --notes "${NOTES}"
+            gh release edit "${TAG_NAME}" --title "YTDownload 3.4 — Windows & macOS" --notes "${NOTES}"
           else
             gh release create "${TAG_NAME}" \
               release-assets/YTDownload-Windows-x64.zip \
               release-assets/YTDownload-macOS-Universal.dmg \
               release-assets/YTDownload-macOS-Universal.zip \
-              --title "YTDownload 3.3 — Windows & macOS" \
+              --title "YTDownload 3.4 — Windows & macOS" \
               --notes "${NOTES}"
           fi

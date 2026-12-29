@@ -119,7 +119,22 @@ namespace YTDownload
                 restoredQueue[1].QualityIndex == 4 && restoredQueue[1].Folder == dirB,
                 "Queue persistence restores interrupted Downloading items as Pending without data loss");
 
-            return new { CoreChecksPassed = 8 };
+            // 6. Auto-prune Completed & Cancelled items on queue load while preserving Pending & Failed, plus nightly version comparison.
+            string legacyQueueJson = "[" +
+                "{\"Id\":\"done1\",\"Url\":\"https://youtu.be/dQw4w9WgXcQ\",\"Folder\":\"" + dirA.Replace("\\", "\\\\") + "\",\"State\":2}," +
+                "{\"Id\":\"skip1\",\"Url\":\"https://youtu.be/jNQXAC9IVRw\",\"Folder\":\"" + dirA.Replace("\\", "\\\\") + "\",\"State\":4}," +
+                "{\"Id\":\"fail1\",\"Url\":\"https://youtu.be/LXb3EKWsInQ\",\"Folder\":\"" + dirB.Replace("\\", "\\\\") + "\",\"State\":3,\"ErrorText\":\"HTTP Error 429\"}," +
+                "{\"Id\":\"wait1\",\"Url\":\"https://vimeo.com/266717949\",\"Folder\":\"" + dirB.Replace("\\", "\\\\") + "\",\"State\":0}" +
+                "]";
+            var prunedQueue = DeserializeQueueEntries(legacyQueueJson, home);
+            Require(prunedQueue.Count == 2 &&
+                prunedQueue[0].State == QueueItemState.Failed && prunedQueue[0].ErrorText == "HTTP Error 429" &&
+                prunedQueue[1].State == QueueItemState.Pending &&
+                Engine.CompareYtDlpVersions("2026.12.22.232701", "2026.12.12") > 0 &&
+                Engine.CompareYtDlpVersions("2026.12.22.232701", "2026.12.22.232701") == 0,
+                "Legacy Completed/Cancelled queue rows auto-prune while Pending/Failed persist and nightly versions compare accurately");
+
+            return new { CoreChecksPassed = 9 };
         }
 
         static void Require(bool condition, string message)

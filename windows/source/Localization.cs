@@ -132,7 +132,7 @@ namespace YTDownload
             var all = new Dictionary<string, Dictionary<string, string>>(StringComparer.OrdinalIgnoreCase);
 
             all["en"] = new Dictionary<string, string> {
-                { "window.title", "YTDownload 3.3 · Video, Channel & Live Queue Studio" },
+                { "window.title", "YTDownload 3.4 · Video, Channel & Live Queue Studio" },
                 { "header.subtitle", "Videos & playlists, ready for editing and playback" },
                 { "section.links", "LINKS & PLAYLISTS" },
                 { "section.queue", "DOWNLOAD QUEUE" },
@@ -207,8 +207,8 @@ namespace YTDownload
                 { "tip.clear_row", "Clear field" },
                 { "tip.language", "Interface language (saved automatically)" },
                 { "tip.update_checking", "Checking for engine updates…" },
-                { "tip.update_uptodate", "Updated (yt-dlp {0}) — no updates needed" },
-                { "tip.update_uptodate_short", "Updated — engine is up to date" },
+                { "tip.update_uptodate", "Updated (yt-dlp {0}) — click to re-check or update" },
+                { "tip.update_uptodate_short", "Updated — click to re-check or force update" },
                 { "tip.update_available", "Update available: {0} → {1} (click to update)" },
                 { "tip.update_manual", "Click to check and update download engine" },
                 { "q.best", "Best · up to 4K / 8K" },
@@ -253,11 +253,11 @@ namespace YTDownload
                 { "log.update_done", "Engine update complete." },
                 { "log.error_prefix", "ERROR: " },
                 { "log.settings_err", "Could not save settings: {0}" },
-                { "footer.left", "YTDownload 3.3 · Live Queue · GPU Compression · Full Channels · AI Mode" },
+                { "footer.left", "YTDownload 3.4 · Live Queue · GPU Compression · Full Channels · AI Mode" },
                 { "footer.right", "Shift+Enter to add row · Queue links anytime while downloading" },
                 { "btn.add_queue", "+  Add to Queue" },
                 { "btn.row_queue", "+ Queue" },
-                { "btn.clear_queue", "Clear finished / waiting" },
+                { "btn.clear_queue", "Clear queue" },
                 { "q.short_auto", "Auto" },
                 { "q.short_best", "4K" },
                 { "q.short_1080", "1080p" },
@@ -277,15 +277,22 @@ namespace YTDownload
                 { "tip.queue_folder_open", "Saved in: {0} (click to open folder)" },
                 { "tip.queue_remove", "Remove from queue" },
                 { "tip.queue_skip", "Cancel and skip this active download" },
+                { "tip.queue_retry", "Click to re-queue this failed item\r\n! {0}" },
                 { "queue.state_active", "Active" },
                 { "queue.state_waiting", "Queued" },
                 { "queue.state_done", "Done" },
                 { "queue.state_failed", "Error" },
+                { "queue.state_retry", "Retry" },
                 { "queue.state_cancelled", "Skipped" },
                 { "queue.header_active", "DOWNLOAD QUEUE · {0} active, {1} waiting" },
+                { "queue.header_active_failed", "DOWNLOAD QUEUE · {0} active, {1} waiting, {2} failed" },
                 { "queue.header_waiting", "DOWNLOAD QUEUE · {0} waiting" },
+                { "queue.header_waiting_failed", "DOWNLOAD QUEUE · {0} waiting, {1} failed" },
+                { "queue.header_failed", "DOWNLOAD QUEUE · {0} failed — click Download to retry" },
                 { "queue.header_done", "DOWNLOAD QUEUE · {0} finished" },
                 { "status.queued_ready", "{0} in queue — click Download to start" },
+                { "status.queued_failed", "{0} failed in queue — click Download to retry" },
+                { "status.rate_limited", "Paused — YouTube rate limit (HTTP 429). Queue saved." },
                 { "log.queued_added", "Queued ({0} → {1}): {2}" },
                 { "count.links", "{0} links" },
                 { "count.files", "{0} files" },
@@ -299,7 +306,9 @@ namespace YTDownload
                 { "err.homepage_url", "Paste a direct video or playlist link, not a website homepage." },
                 { "err.folder_long", "Choose a shorter destination path (up to 140 characters)." },
                 { "err.tool_missing", "Missing {0}. Keep the tools folder next to YTDownload.exe." },
-                { "err.sign_in", "The site requested sign-in or bot verification. Click «Update Engine» and try again.\r\nRestricted or age-gated videos may require authentication.\r\n\r\n{0}" },
+                { "err.rate_limited", "YouTube temporarily rate-limited requests from this IP (HTTP 429).\r\nQueue paused safely — all remaining links are saved.\r\nWait 15–30 minutes (or switch network/VPN), or place cookies.txt next to YTDownload.exe, then click Download to resume." },
+                { "err.members_only", "This video is restricted to channel members and cannot be downloaded without member cookies (cookies.txt next to YTDownload.exe).\r\n\r\n{0}" },
+                { "err.sign_in", "The site requested sign-in or temporary bot verification. Try clicking «Update Engine», waiting 15–30 min if you queued many videos, or placing cookies.txt next to YTDownload.exe.\r\n\r\n{0}" },
                 { "err.no_space", "Not enough free disk space. Choose another folder or MP4 format.\r\n\r\n{0}" },
                 { "err.no_files", "Could not download any files.\r\n\r\n{0}" },
                 { "err.playlist_fetch", "Could not read playlist items. Check the link and playlist visibility." },
@@ -356,7 +365,7 @@ namespace YTDownload
             };
 
             all["uk"] = new Dictionary<string, string> {
-                { "window.title", "YTDownload 3.3 · Студія відео, каналів та живої черги" },
+                { "window.title", "YTDownload 3.4 · Студія відео, каналів та живої черги" },
                 { "header.subtitle", "Відео та плейлисти — готові для монтажу й перегляду" },
                 { "section.links", "ПОСИЛАННЯ ТА ПЛЕЙЛИСТИ" },
                 { "section.queue", "ЧЕРГА ЗАВАНТАЖЕНЬ" },
@@ -427,8 +436,8 @@ namespace YTDownload
                 { "tip.clear_row", "Очистити поле" },
                 { "tip.language", "Мова інтерфейсу (зберігається автоматично)" },
                 { "tip.update_checking", "Перевірка оновлень рушія…" },
-                { "tip.update_uptodate", "Оновлено (yt-dlp {0}) — свіжа версія" },
-                { "tip.update_uptodate_short", "Оновлено — встановлено актуальну версію" },
+                { "tip.update_uptodate", "Оновлено (yt-dlp {0}) — натисніть, щоб перевірити знову" },
+                { "tip.update_uptodate_short", "Оновлено — натисніть, щоб оновити примусово" },
                 { "tip.update_available", "Доступне оновлення: {0} → {1} (натисніть, щоб оновити)" },
                 { "tip.update_manual", "Натисніть, щоб перевірити й оновити рушій" },
                 { "q.best", "Максимальна · до 4K / 8K" },
@@ -473,7 +482,7 @@ namespace YTDownload
                 { "log.update_done", "Оновлення рушія завершено." },
                 { "log.error_prefix", "ПОМИЛКА: " },
                 { "log.settings_err", "Не вдалося зберегти налаштування: {0}" },
-                { "footer.left", "YTDownload 3.3 · Жива черга · GPU-стиснення · Повні канали · AI-режим" },
+                { "footer.left", "YTDownload 3.4 · Жива черга · GPU-стиснення · Повні канали · AI-режим" },
                 { "footer.right", "Shift+Enter — новий рядок · додавайте в чергу просто під час завантаження" },
                 { "btn.add_queue", "+  До черги" },
                 { "btn.row_queue", "+ Черга" },
@@ -497,15 +506,22 @@ namespace YTDownload
                 { "tip.queue_folder_open", "Збережено в: {0} (натисніть, щоб відкрити)" },
                 { "tip.queue_remove", "Прибрати з черги" },
                 { "tip.queue_skip", "Скасувати й пропустити активне завантаження" },
+                { "tip.queue_retry", "Натисніть, щоб повернути в чергу\r\n! {0}" },
                 { "queue.state_active", "Активно" },
                 { "queue.state_waiting", "У черзі" },
                 { "queue.state_done", "Готово" },
                 { "queue.state_failed", "Збій" },
+                { "queue.state_retry", "Повтор" },
                 { "queue.state_cancelled", "Пропуск" },
                 { "queue.header_active", "ЧЕРГА ЗАВАНТАЖЕНЬ · активно: {0}, у черзі: {1}" },
+                { "queue.header_active_failed", "ЧЕРГА ЗАВАНТАЖЕНЬ · активно: {0}, у черзі: {1}, помилок: {2}" },
                 { "queue.header_waiting", "ЧЕРГА ЗАВАНТАЖЕНЬ · у черзі: {0}" },
+                { "queue.header_waiting_failed", "ЧЕРГА ЗАВАНТАЖЕНЬ · у черзі: {0}, помилок: {1}" },
+                { "queue.header_failed", "ЧЕРГА ЗАВАНТАЖЕНЬ · помилок: {0} — натисніть «Завантажити»" },
                 { "queue.header_done", "ЧЕРГА ЗАВАНТАЖЕНЬ · завершено: {0}" },
                 { "status.queued_ready", "У черзі: {0} — натисніть «Завантажити» для старту" },
+                { "status.queued_failed", "Помилок у черзі: {0} — натисніть «Завантажити» для повтору" },
+                { "status.rate_limited", "Пауза — тимчасовий ліміт YouTube (HTTP 429). Чергу збережено." },
                 { "log.queued_added", "Додано в чергу ({0} → {1}): {2}" },
                 { "count.links", "{0} посилань" },
                 { "count.files", "{0} файлів" },
@@ -519,7 +535,9 @@ namespace YTDownload
                 { "err.homepage_url", "Потрібне пряме посилання на відео чи плейлист, а не головна сторінка сайту." },
                 { "err.folder_long", "Оберіть коротший шлях до папки (до 140 символів)." },
                 { "err.tool_missing", "Не знайдено {0}. Залиште папку tools поруч із YTDownload.exe." },
-                { "err.sign_in", "Сайт запросив вхід або перевірку користувача. Натисніть «Оновити рушій» і повторіть.\r\nВідео з обмеженим доступом може потребувати авторизації.\r\n\r\n{0}" },
+                { "err.rate_limited", "YouTube тимчасово обмежив запити з вашого IP (HTTP 429).\r\nЧергу безпечно поставлено на паузу — усі посилання збережено.\r\nЗачекайте 15–30 хв (або змініть мережу/VPN) чи додайте файл cookies.txt поруч із YTDownload.exe, потім натисніть «Завантажити»." },
+                { "err.members_only", "Це відео лише для спонсорів каналу — для завантаження потрібен cookies.txt спонсора поруч із YTDownload.exe.\r\n\r\n{0}" },
+                { "err.sign_in", "Сайт запросив вхід або тимчасову перевірку. Спробуйте натиснути «Оновити рушій», зачекати 15–30 хв після великої черги або покласти cookies.txt поруч із YTDownload.exe.\r\n\r\n{0}" },
                 { "err.no_space", "Недостатньо вільного місця на диску. Оберіть іншу папку або формат MP4.\r\n\r\n{0}" },
                 { "err.no_files", "Не вдалося завантажити жодного файлу.\r\n\r\n{0}" },
                 { "err.playlist_fetch", "Не вдалося отримати список відео. Перевірте посилання та доступ до плейлиста." },
@@ -572,7 +590,7 @@ namespace YTDownload
             };
 
             all["ko"] = new Dictionary<string, string> {
-                { "window.title", "YTDownload 3.3 · 비디오·채널 & 실시간 대기열 스튜디오" },
+                { "window.title", "YTDownload 3.4 · 비디오·채널 & 실시간 대기열 스튜디오" },
                 { "section.queue", "다운로드 대기열" },
                 { "btn.add_queue", "+  대기열 추가" },
                 { "btn.row_queue", "+ 대기열" },
@@ -729,7 +747,7 @@ namespace YTDownload
             };
 
             all["es"] = new Dictionary<string, string> {
-                { "window.title", "YTDownload 3.3 · Estudio de Videos, Canales y Cola en Vivo" },
+                { "window.title", "YTDownload 3.4 · Estudio de Videos, Canales y Cola en Vivo" },
                 { "section.queue", "COLA DE DESCARGA" },
                 { "btn.add_queue", "+  Añadir a la cola" },
                 { "btn.row_queue", "+ Cola" },
@@ -862,7 +880,7 @@ namespace YTDownload
             };
 
             all["de"] = new Dictionary<string, string> {
-                { "window.title", "YTDownload 3.3 · Video-, Kanal- & Live-Warteschlangen-Studio" },
+                { "window.title", "YTDownload 3.4 · Video-, Kanal- & Live-Warteschlangen-Studio" },
                 { "section.queue", "WARTESCHLANGE" },
                 { "btn.add_queue", "+  Zur Warteschlange" },
                 { "btn.row_queue", "+ Queue" },
@@ -995,7 +1013,7 @@ namespace YTDownload
             };
 
             all["fr"] = new Dictionary<string, string> {
-                { "window.title", "YTDownload 3.3 · Studio Vidéo, Chaînes & File d'attente" },
+                { "window.title", "YTDownload 3.4 · Studio Vidéo, Chaînes & File d'attente" },
                 { "section.queue", "FILE D'ATTENTE" },
                 { "btn.add_queue", "+  Ajouter à la file" },
                 { "btn.row_queue", "+ File" },
@@ -1128,7 +1146,7 @@ namespace YTDownload
             };
 
             all["ja"] = new Dictionary<string, string> {
-                { "window.title", "YTDownload 3.3 · 動画・チャンネル & ライブキュースタジオ" },
+                { "window.title", "YTDownload 3.4 · 動画・チャンネル & ライブキュースタジオ" },
                 { "section.queue", "ダウンロードキュー" },
                 { "btn.add_queue", "+  キューに追加" },
                 { "btn.row_queue", "+ キュー" },
@@ -1263,7 +1281,7 @@ namespace YTDownload
             };
 
             all["zh"] = new Dictionary<string, string> {
-                { "window.title", "YTDownload 3.3 · 视频、频道与实时队列工作室" },
+                { "window.title", "YTDownload 3.4 · 视频、频道与实时队列工作室" },
                 { "section.queue", "下载队列" },
                 { "btn.add_queue", "+  加入队列" },
                 { "btn.row_queue", "+ 队列" },

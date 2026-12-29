@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/images/hero-banner.png" alt="YTDownload 3.3 — Fast, clean video, channel & live queue downloader" width="100%"/>
+  <img src="docs/images/hero-banner.png" alt="YTDownload 3.4 — Fast, clean video, channel & live queue downloader" width="100%"/>
 </p>
 
 <p align="center">
@@ -19,19 +19,19 @@
 
 <p align="center">
   <b>Windows 10 / 11</b><br/>
-  <img src="docs/images/windows-en.png" alt="YTDownload 3.3 on Windows" width="880"/>
+  <img src="docs/images/windows-en.png" alt="YTDownload 3.4 on Windows" width="880"/>
 </p>
 
 <p align="center">
   <b>macOS (Apple Silicon &amp; Intel Universal)</b><br/>
-  <img src="docs/images/macos-en.png" alt="YTDownload 3.3 on macOS" width="880"/>
+  <img src="docs/images/macos-en.png" alt="YTDownload 3.4 on macOS" width="880"/>
 </p>
 
 <details>
 <summary><b>Multilingual UI Preview (8 Languages Built In)</b></summary>
 <br/>
 <p align="center">
-  <img src="docs/images/windows-uk.png" alt="YTDownload 3.3 Ukrainian UI" width="860"/>
+  <img src="docs/images/windows-uk.png" alt="YTDownload 3.4 Ukrainian UI" width="860"/>
 </p>
 </details>
 
@@ -39,7 +39,7 @@
 
 ### What It Does
 
-- **Live Download Queue + persistent auto-recovery** — the app stays **unlocked while downloading** (paste new links anytime, set a custom **Quality**, custom **Save Folder**, or click **`+ Queue`** per link), and automatically saves your entire queue to `queue.json` so closing or restarting never loses waiting downloads.
+- **Auto-cleaning Live Queue + persistent recovery** — the app stays **unlocked while downloading** (paste new links anytime, set a custom **Quality**, custom **Save Folder**, or click **`+ Queue`** per link), automatically removes finished items so only unfinished or failed downloads remain in `queue.json`, and includes polite YouTube pacing + automatic `HTTP 429` pause protection (plus optional `cookies.txt` detection and always-clickable nightly **`Update Engine`**).
 - **Paste anything at once (YouTube, Bilibili, Vimeo & more)** — single videos, Shorts, full playlists, **entire YouTube channels** (`Videos only`, `Shorts only`, `Streams only`, or `All`), **Bilibili** videos & multi-part anthologies (including `/en/video/` international links), **Vimeo** public & unlisted videos, or 10 links glued together without spaces.
 - **On-the-fly GPU video compression** — compress 4K / 1080p videos directly as they download (`Light`, `Balanced`, `Strong`, `Max`, or `Max 50 / 25 / 10 MB`) **without losing resolution**, accelerated by `NVIDIA NVENC`, `AMD AMF`, `Intel QSV`, or `Apple VideoToolbox`.
 - **AI Vision bulk mode (2,000+ videos)** — ultra-compact `AI Vision HD (720p · 5 fps)` and `AI Vision Tiny (480p · 4 fps)` presets shrink videos by up to **97%** while keeping screen UI & text crisp, complete with clean channel subfolders, live `~MB / ~GB` size estimates, and automatic resume.

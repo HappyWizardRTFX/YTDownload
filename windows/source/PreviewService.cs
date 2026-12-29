@@ -214,6 +214,7 @@ namespace YTDownload
         static readonly Dictionary<string, CachedCollectionInfo> CompletedCollections = new Dictionary<string, CachedCollectionInfo>(StringComparer.OrdinalIgnoreCase);
         static readonly LinkedList<string> Lru = new LinkedList<string>();
         static readonly SemaphoreSlim Gate = new SemaphoreSlim(4, 4);
+        static DateTime youtubeWatchCooldownUntilUtc = DateTime.MinValue;
         static readonly Regex LengthSecondsRegex = new Regex(@"""lengthSeconds""\s*:\s*""(\d+)""", RegexOptions.Compiled);
         static readonly Regex OgTitleRegex = new Regex(@"<meta\s+property=""og:title""\s+content=""([^""]+)""", RegexOptions.IgnoreCase | RegexOptions.Compiled);
         static readonly Regex OgImageRegex = new Regex(@"<meta\s+property=""og:image""\s+content=""([^""]+)""", RegexOptions.IgnoreCase | RegexOptions.Compiled);
@@ -282,7 +283,13 @@ namespace YTDownload
 
         public static void FetchBatchAsync(IList<LinkPreviewItem> previewItems, CancellationToken token, Action onUpdated)
         {
+            FetchBatchAsync(previewItems, token, onUpdated, false);
+        }
+
+        public static void FetchBatchAsync(IList<LinkPreviewItem> previewItems, CancellationToken token, Action onUpdated, bool forceBulkLightMode)
+        {
             if (previewItems == null || previewItems.Count == 0) return;
+            bool bulkLight = forceBulkLightMode || previewItems.Count > 4;
             int count = Math.Min(previewItems.Count, MaxAutoFetchPerBatch);
             for (int i = 0; i < count; i++) {
                 var item = previewItems[i];
@@ -294,7 +301,7 @@ namespace YTDownload
                         await Gate.WaitAsync(token);
                         entered = true;
                         if (token.IsCancellationRequested || item.Loaded) return;
-                        PopulateItemNetwork(item, onUpdated, token);
+                        PopulateItemNetwork(item, onUpdated, token, bulkLight);
                         if (!token.IsCancellationRequested && onUpdated != null) onUpdated();
                     } catch { }
                     finally {
@@ -305,7 +312,7 @@ namespace YTDownload
             }
         }
 
-        static void PopulateItemNetwork(LinkPreviewItem item, Action onPartialUpdate, CancellationToken token)
+        static void PopulateItemNetwork(LinkPreviewItem item, Action onPartialUpdate, CancellationToken token, bool bulkLight)
         {
             Uri uri;
             if (!Uri.TryCreate(item.Url, UriKind.Absolute, out uri)) { item.Loaded = true; return; }
@@ -378,11 +385,15 @@ namespace YTDownload
             if (token.IsCancellationRequested) return;
 
             if (ytVid.Length > 0) {
-                PopulateYouTubeStreamsAndDuration(item, ytVid, token);
-                if (token.IsCancellationRequested) return;
-                if ((item.Streams.Count == 0 || item.DurationSeconds == 0) && !String.IsNullOrEmpty(ToolsFolder))
-                    PopulateFallbackViaYtDlp(item, onPartialUpdate, token);
-            } else if ((item.DurationSeconds == 0 || item.Streams.Count == 0 || !item.HasThumbnail) && !String.IsNullOrEmpty(ToolsFolder)) {
+                if (!bulkLight && DateTime.UtcNow >= youtubeWatchCooldownUntilUtc) {
+                    PopulateYouTubeStreamsAndDuration(item, ytVid, token);
+                    if (token.IsCancellationRequested) return;
+                    if (DateTime.UtcNow >= youtubeWatchCooldownUntilUtc &&
+                        (item.Streams.Count == 0 || item.DurationSeconds == 0) &&
+                        !String.IsNullOrEmpty(ToolsFolder))
+                        PopulateFallbackViaYtDlp(item, onPartialUpdate, token);
+                }
+            } else if (!bulkLight && (item.DurationSeconds == 0 || item.Streams.Count == 0 || !item.HasThumbnail) && !String.IsNullOrEmpty(ToolsFolder)) {
                 PopulateFallbackViaYtDlp(item, onPartialUpdate, token);
             }
 
@@ -781,6 +792,17 @@ namespace YTDownload
                     }
                     return Encoding.UTF8.GetString(ms.ToArray());
                 }
+            } catch (WebException wex) {
+                var httpResp = wex.Response as HttpWebResponse;
+                if (httpResp != null) {
+                    try {
+                        if ((int)httpResp.StatusCode == 429 && url.IndexOf("youtube.com", StringComparison.OrdinalIgnoreCase) >= 0)
+                            youtubeWatchCooldownUntilUtc = DateTime.UtcNow.AddMinutes(5);
+                    } finally {
+                        httpResp.Close();
+                    }
+                }
+                return null;
             } catch { return null; }
         }
 
@@ -830,6 +852,17 @@ namespace YTDownload
                         return scaled;
                     }
                 }
+            } catch (WebException wex) {
+                var httpResp = wex.Response as HttpWebResponse;
+                if (httpResp != null) {
+                    try {
+                        if ((int)httpResp.StatusCode == 429 && url.IndexOf("youtube.com", StringComparison.OrdinalIgnoreCase) >= 0)
+                            youtubeWatchCooldownUntilUtc = DateTime.UtcNow.AddMinutes(5);
+                    } finally {
+                        httpResp.Close();
+                    }
+                }
+                return null;
             } catch { return null; }
         }
 

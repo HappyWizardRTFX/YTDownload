@@ -206,7 +206,7 @@ final class StudioButton: FlippedView {
     override func mouseExited(with event: NSEvent) { hovered = false; pressed = false; needsDisplay = true }
 
     override func mouseDown(with event: NSEvent) {
-        guard isEnabled && !visualMuted else { return }
+        guard isEnabled else { return }
         pressed = true
         needsDisplay = true
     }
@@ -215,7 +215,7 @@ final class StudioButton: FlippedView {
         let wasPressed = pressed
         pressed = false
         needsDisplay = true
-        if wasPressed && isEnabled && !visualMuted && bounds.contains(convert(event.locationInWindow, from: nil)) {
+        if wasPressed && isEnabled && bounds.contains(convert(event.locationInWindow, from: nil)) {
             onClick?()
         }
     }
@@ -231,15 +231,24 @@ final class StudioButton: FlippedView {
         let path = NSBezierPath(roundedRect: r, xRadius: cornerRadius, yRadius: cornerRadius)
         var textCol = Theme.textPrimary
 
-        if !isEnabled || visualMuted {
+        if !isEnabled {
             if variant != .ghost {
                 Theme.secondaryDisabledBg.setFill()
                 path.fill()
-                (visualMuted && hovered ? Theme.inputBorder : Theme.secondaryDisabledBorder).setStroke()
+                Theme.secondaryDisabledBorder.setStroke()
                 path.lineWidth = 1.0
                 path.stroke()
             }
-            textCol = (visualMuted && hovered) ? Theme.textMuted : Theme.textDisabled
+            textCol = Theme.textDisabled
+        } else if visualMuted {
+            if variant != .ghost {
+                (pressed ? Theme.inputBg : (hovered ? Theme.secondaryHover : Theme.secondaryDisabledBg)).setFill()
+                path.fill()
+                (hovered ? Theme.inputBorderHover : Theme.secondaryDisabledBorder).setStroke()
+                path.lineWidth = 1.0
+                path.stroke()
+            }
+            textCol = hovered ? Theme.textPrimary : Theme.textMuted
         } else {
             switch variant {
             case .primary:
@@ -883,12 +892,13 @@ final class QueueListView: FlippedView {
     private var defaultFolder: String = ""
     private var scrollY: CGFloat = 0
     private var hoverRow: Int = -1
-    private var hoverZone: Int = 0 // 0=row, 1=quality, 2=folder, 3=remove
+    private var hoverZone: Int = 0 // 0=row, 1=quality, 2=folder, 3=remove, 4=retry-pill
     private var tracking: NSTrackingArea?
 
     var onQualityClick: ((QueuedDownloadItem, NSRect) -> Void)?
     var onFolderClick: ((QueuedDownloadItem, NSRect) -> Void)?
     var onRemoveClick: ((QueuedDownloadItem) -> Void)?
+    var onRetryClick: ((QueuedDownloadItem) -> Void)?
 
     func setItems(_ list: [QueuedDownloadItem], defaultFolder: String) {
         self.items = list
@@ -934,6 +944,10 @@ final class QueueListView: FlippedView {
         return NSRect(x: rem.minX - 5 - 124, y: row.minY + (row.height - 22) / 2, width: 124, height: 22)
     }
 
+    private func pillRect(_ row: NSRect) -> NSRect {
+        NSRect(x: row.minX + 6, y: row.minY + (row.height - 20) / 2, width: 78, height: 20)
+    }
+
     private func qualityRect(_ row: NSRect) -> NSRect {
         let fld = folderRect(row)
         return NSRect(x: fld.minX - 5 - 68, y: row.minY + (row.height - 22) / 2, width: 68, height: 22)
@@ -959,15 +973,31 @@ final class QueueListView: FlippedView {
             if rr.contains(pt) {
                 rIdx = i
                 let it = items[i]
+                let editable = (it.state == .pending || it.state == .failed)
                 if removeRect(rr).contains(pt) { zone = 3 }
-                else if (it.state == .pending || it.state == .completed) && folderRect(rr).contains(pt) { zone = 2 }
-                else if it.state == .pending && qualityRect(rr).contains(pt) { zone = 1 }
+                else if (editable || it.state == .completed) && folderRect(rr).contains(pt) { zone = 2 }
+                else if editable && qualityRect(rr).contains(pt) { zone = 1 }
+                else if it.state == .failed && pillRect(rr).contains(pt) { zone = 4 }
                 break
             }
         }
         if rIdx != hoverRow || zone != hoverZone {
             hoverRow = rIdx
             hoverZone = zone
+            if rIdx >= 0 {
+                let it = items[rIdx]
+                if zone == 1 { toolTip = Loc.t("tip.queue_quality") }
+                else if zone == 2 { toolTip = Loc.f(it.state == .completed ? "tip.queue_folder_open" : "tip.queue_folder", it.folder) }
+                else if zone == 3 { toolTip = Loc.t(it.state == .downloading ? "tip.queue_skip" : "tip.queue_remove") }
+                else if zone == 4 { toolTip = Loc.f("tip.queue_retry", it.errorText.isEmpty ? Loc.t("queue.state_failed") : it.errorText) }
+                else {
+                    var tipStr = (it.displayTitle.isEmpty ? it.url : "\(it.displayTitle)\n\(it.url)") + "\n→ \(it.folder)"
+                    if it.state == .failed && !it.errorText.isEmpty { tipStr += "\n! \(it.errorText)" }
+                    toolTip = tipStr
+                }
+            } else {
+                toolTip = nil
+            }
             needsDisplay = true
         }
     }
@@ -976,6 +1006,7 @@ final class QueueListView: FlippedView {
         if hoverRow >= 0 || hoverZone != 0 {
             hoverRow = -1
             hoverZone = 0
+            toolTip = nil
             needsDisplay = true
         }
     }
@@ -986,12 +1017,15 @@ final class QueueListView: FlippedView {
             let rr = rowRect(i)
             guard rr.contains(pt) else { continue }
             let it = items[i]
+            let editable = (it.state == .pending || it.state == .failed)
             if removeRect(rr).contains(pt) {
                 onRemoveClick?(it)
-            } else if (it.state == .pending || it.state == .completed) && folderRect(rr).contains(pt) {
+            } else if (editable || it.state == .completed) && folderRect(rr).contains(pt) {
                 onFolderClick?(it, folderRect(rr))
-            } else if it.state == .pending && qualityRect(rr).contains(pt) {
+            } else if editable && qualityRect(rr).contains(pt) {
                 onQualityClick?(it, qualityRect(rr))
+            } else if it.state == .failed && pillRect(rr).contains(pt) {
+                onRetryClick?(it)
             }
             return
         }
@@ -1016,7 +1050,7 @@ final class QueueListView: FlippedView {
             rowBorder.setStroke(); rPath.lineWidth = 1.0; rPath.stroke()
 
             // 1. Status pill
-            let pillRect = NSRect(x: row.minX + 6, y: row.minY + (row.height - 20) / 2, width: 78, height: 20)
+            let pillRect = self.pillRect(row)
             let pBg: NSColor, pBorder: NSColor, pText: NSColor, pLabel: String
             switch it.state {
             case .downloading:
@@ -1026,8 +1060,11 @@ final class QueueListView: FlippedView {
                 pBg = Theme.successBg; pBorder = Theme.successBorder; pText = Theme.successText
                 pLabel = "✓ " + Loc.t("queue.state_done")
             case .failed:
-                pBg = Theme.dangerHoverBg; pBorder = Theme.dangerHoverBorder; pText = Theme.dangerText
-                pLabel = "! " + Loc.t("queue.state_failed")
+                let retryHover = isRowHover && hoverZone == 4
+                pBg = retryHover ? Theme.softAccentBg : Theme.dangerHoverBg
+                pBorder = retryHover ? Theme.inputBorderFocus : Theme.dangerHoverBorder
+                pText = retryHover ? Theme.accent : Theme.dangerText
+                pLabel = retryHover ? ("↻ " + Loc.t("queue.state_retry")) : ("! " + Loc.t("queue.state_failed"))
             case .cancelled:
                 pBg = Theme.neutralPillBg; pBorder = Theme.neutralPillBorder; pText = Theme.textMuted
                 pLabel = Loc.t("queue.state_cancelled")
@@ -1046,7 +1083,7 @@ final class QueueListView: FlippedView {
             let qRect = qualityRect(row)
             let fRect = folderRect(row)
             let rRect = removeRect(row)
-            let editable = (it.state == .pending)
+            let editable = (it.state == .pending || it.state == .failed)
 
             // Quality mini-button
             let qHover = isRowHover && hoverZone == 1 && editable

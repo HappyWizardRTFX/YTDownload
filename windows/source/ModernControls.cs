@@ -378,23 +378,17 @@ namespace YTDownload
             set {
                 if (visualMuted == value) return;
                 visualMuted = value;
-                Cursor = visualMuted ? Cursors.Default : Cursors.Hand;
-                TabStop = !visualMuted;
+                Cursor = Cursors.Hand;
+                TabStop = true;
                 Invalidate();
             }
-        }
-
-        protected override void OnClick(EventArgs e)
-        {
-            if (visualMuted) return;
-            base.OnClick(e);
         }
 
         protected override void OnMouseEnter(EventArgs e) { hovered = true; Invalidate(); base.OnMouseEnter(e); }
         protected override void OnMouseLeave(EventArgs e) { hovered = false; pressed = false; Invalidate(); base.OnMouseLeave(e); }
         protected override void OnMouseDown(MouseEventArgs mevent)
         {
-            if (!visualMuted && mevent.Button == MouseButtons.Left) { pressed = true; Invalidate(); }
+            if (Enabled && mevent.Button == MouseButtons.Left) { pressed = true; Invalidate(); }
             base.OnMouseDown(mevent);
         }
         protected override void OnMouseUp(MouseEventArgs mevent) { pressed = false; Invalidate(); base.OnMouseUp(mevent); }
@@ -415,14 +409,22 @@ namespace YTDownload
             Color textCol = Theme.TextPrimary;
 
             using (var path = Theme.RoundedRect(rect, UiScale.S(CornerRadius))) {
-                if (!Enabled || visualMuted) {
+                if (!Enabled) {
                     Color disBg = Variant == ButtonVariant.Ghost ? Color.Transparent : Theme.SecondaryDisabledBg;
-                    Color disBorder = visualMuted && hovered ? Theme.InputBorder : Theme.SecondaryDisabledBorder;
                     if (disBg != Color.Transparent)
                         using (var fill = new SolidBrush(disBg)) e.Graphics.FillPath(fill, path);
                     if (Variant != ButtonVariant.Ghost)
-                        using (var pen = new Pen(disBorder, 1F)) e.Graphics.DrawPath(pen, path);
-                    textCol = visualMuted && hovered ? Theme.TextMuted : Theme.TextDisabled;
+                        using (var pen = new Pen(Theme.SecondaryDisabledBorder, 1F)) e.Graphics.DrawPath(pen, path);
+                    textCol = Theme.TextDisabled;
+                } else if (visualMuted) {
+                    Color mutedBg = Variant == ButtonVariant.Ghost ? Color.Transparent
+                        : (pressed ? Theme.InputBg : hovered ? Theme.SecondaryHover : Theme.SecondaryDisabledBg);
+                    Color mutedBorder = hovered ? Theme.InputBorderHover : Theme.SecondaryDisabledBorder;
+                    if (mutedBg != Color.Transparent)
+                        using (var fill = new SolidBrush(mutedBg)) e.Graphics.FillPath(fill, path);
+                    if (Variant != ButtonVariant.Ghost)
+                        using (var pen = new Pen(mutedBorder, 1F)) e.Graphics.DrawPath(pen, path);
+                    textCol = hovered ? Theme.TextPrimary : Theme.TextMuted;
                 } else if (Variant == ButtonVariant.Primary) {
                     Color top = pressed ? Theme.PrimaryBottom : hovered ? Theme.PrimaryHoverTop : Theme.PrimaryTop;
                     Color bot = pressed ? Color.FromArgb(29, 78, 216) : hovered ? Theme.PrimaryHoverBottom : Theme.PrimaryBottom;
@@ -1482,13 +1484,14 @@ namespace YTDownload
 
         int scrollY;
         int hoverRow = -1;
-        int hoverZone = 0; // 0=row, 1=quality, 2=folder, 3=remove
+        int hoverZone = 0; // 0=row, 1=quality, 2=folder, 3=remove, 4=retry-pill
         string defaultFolder = "";
         string lastTip = "";
 
         public event Action<QueuedDownloadItem, Rectangle> QualityClicked;
         public event Action<QueuedDownloadItem, Rectangle> FolderClicked;
         public event Action<QueuedDownloadItem> RemoveClicked;
+        public event Action<QueuedDownloadItem> RetryClicked;
 
         public DownloadQueueView()
         {
@@ -1559,6 +1562,12 @@ namespace YTDownload
             return new Rectangle(rem.Left - w - UiScale.S(5), row.Y + (row.Height - h) / 2, w, h);
         }
 
+        static Rectangle PillRect(Rectangle row)
+        {
+            int pillW = UiScale.S(78), pillH = UiScale.S(20);
+            return new Rectangle(row.X + UiScale.S(6), row.Y + (row.Height - pillH) / 2, pillW, pillH);
+        }
+
         static Rectangle QualityRect(Rectangle row)
         {
             var fld = FolderRect(row);
@@ -1590,9 +1599,11 @@ namespace YTDownload
                 if (rr.Contains(e.Location)) {
                     rIdx = i;
                     var it = items[i];
+                    bool editable = it.State == QueueItemState.Pending || it.State == QueueItemState.Failed;
                     if (RemoveRect(rr).Contains(e.Location)) zone = 3;
-                    else if ((it.State == QueueItemState.Pending || it.State == QueueItemState.Completed) && FolderRect(rr).Contains(e.Location)) zone = 2;
-                    else if (it.State == QueueItemState.Pending && QualityRect(rr).Contains(e.Location)) zone = 1;
+                    else if ((editable || it.State == QueueItemState.Completed) && FolderRect(rr).Contains(e.Location)) zone = 2;
+                    else if (editable && QualityRect(rr).Contains(e.Location)) zone = 1;
+                    else if (it.State == QueueItemState.Failed && PillRect(rr).Contains(e.Location)) zone = 4;
                     break;
                 }
             }
@@ -1606,7 +1617,12 @@ namespace YTDownload
                     if (zone == 1) nextTip = Loc.T("tip.queue_quality");
                     else if (zone == 2) nextTip = Loc.F(it.State == QueueItemState.Completed ? "tip.queue_folder_open" : "tip.queue_folder", it.Folder);
                     else if (zone == 3) nextTip = Loc.T(it.State == QueueItemState.Downloading ? "tip.queue_skip" : "tip.queue_remove");
-                    else nextTip = (String.IsNullOrEmpty(it.DisplayTitle) ? it.Url : it.DisplayTitle + "\r\n" + it.Url) + "\r\n→ " + it.Folder;
+                    else if (zone == 4) nextTip = Loc.F("tip.queue_retry", String.IsNullOrWhiteSpace(it.ErrorText) ? Loc.T("queue.state_failed") : it.ErrorText);
+                    else {
+                        nextTip = (String.IsNullOrEmpty(it.DisplayTitle) ? it.Url : it.DisplayTitle + "\r\n" + it.Url) + "\r\n→ " + it.Folder;
+                        if (it.State == QueueItemState.Failed && !String.IsNullOrWhiteSpace(it.ErrorText))
+                            nextTip += "\r\n! " + it.ErrorText;
+                    }
                 }
                 if (nextTip != lastTip) {
                     lastTip = nextTip;
@@ -1633,12 +1649,15 @@ namespace YTDownload
             if (e.Button != MouseButtons.Left || hoverRow < 0 || hoverRow >= items.Count) return;
             var it = items[hoverRow];
             var rr = RowRect(hoverRow);
-            if (hoverZone == 1 && it.State == QueueItemState.Pending) {
+            bool editable = it.State == QueueItemState.Pending || it.State == QueueItemState.Failed;
+            if (hoverZone == 1 && editable) {
                 if (QualityClicked != null) QualityClicked(it, QualityRect(rr));
-            } else if (hoverZone == 2 && (it.State == QueueItemState.Pending || it.State == QueueItemState.Completed)) {
+            } else if (hoverZone == 2 && (editable || it.State == QueueItemState.Completed)) {
                 if (FolderClicked != null) FolderClicked(it, FolderRect(rr));
             } else if (hoverZone == 3) {
                 if (RemoveClicked != null) RemoveClicked(it);
+            } else if (hoverZone == 4 && it.State == QueueItemState.Failed) {
+                if (RetryClicked != null) RetryClicked(it);
             }
         }
 
@@ -1672,8 +1691,8 @@ namespace YTDownload
                 }
 
                 // 1. Left Status Badge
-                int pillW = UiScale.S(78), pillH = UiScale.S(20);
-                var pillRect = new Rectangle(row.X + UiScale.S(6), row.Y + (row.Height - pillH) / 2, pillW, pillH);
+                var pillRect = PillRect(row);
+                int pillH = pillRect.Height;
                 Color pBg, pBorder, pText;
                 string pLabel;
                 switch (it.State) {
@@ -1686,8 +1705,11 @@ namespace YTDownload
                         pLabel = "✓ " + Loc.T("queue.state_done");
                         break;
                     case QueueItemState.Failed:
-                        pBg = Theme.DangerHoverBg; pBorder = Theme.DangerHoverBorder; pText = Theme.DangerText;
-                        pLabel = "! " + Loc.T("queue.state_failed");
+                        bool retryHover = isRowHover && hoverZone == 4;
+                        pBg = retryHover ? Theme.SoftAccentBg : Theme.DangerHoverBg;
+                        pBorder = retryHover ? Theme.InputBorderFocus : Theme.DangerHoverBorder;
+                        pText = retryHover ? Theme.Accent : Theme.DangerText;
+                        pLabel = retryHover ? ("↻ " + Loc.T("queue.state_retry")) : ("! " + Loc.T("queue.state_failed"));
                         break;
                     case QueueItemState.Cancelled:
                         pBg = Theme.NeutralPillBg; pBorder = Theme.NeutralPillBorder; pText = Theme.TextMuted;
@@ -1709,7 +1731,7 @@ namespace YTDownload
                 var qRect = QualityRect(row);
                 var fRect = FolderRect(row);
                 var rRect = RemoveRect(row);
-                bool editable = it.State == QueueItemState.Pending;
+                bool editable = it.State == QueueItemState.Pending || it.State == QueueItemState.Failed;
 
                 // Mini-Button 1: Quality
                 bool qHover = isRowHover && hoverZone == 1 && editable;

@@ -335,9 +335,13 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         refreshLinksSummary()
         syncQueueState()
         let waiting = downloadQueue.filter { $0.state == .pending }.count
+        let failed = downloadQueue.filter { $0.state == .failed }.count
         if waiting > 0 {
             statusLabel.stringValue = Loc.f("status.queued_ready", waiting)
             statusLabel.textColor = Theme.accent
+        } else if failed > 0 {
+            statusLabel.stringValue = Loc.f("status.queued_failed", failed)
+            statusLabel.textColor = Theme.warnText
         }
     }
 
@@ -361,7 +365,7 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         titleLabel.textColor = Theme.textPrimary
 
         versionPill.font = .boldSystemFont(ofSize: 10.5)
-        versionPill.setStyle(text: "v3.3", fill: Theme.softAccentBg, border: Theme.softAccentBorder, textCol: Theme.accent)
+        versionPill.setStyle(text: "v3.4", fill: Theme.softAccentBg, border: Theme.softAccentBorder, textCol: Theme.accent)
 
         subtitleLabel.font = .systemFont(ofSize: 12.5)
         subtitleLabel.textColor = Theme.textSecondary
@@ -576,7 +580,7 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         queueListView.isHidden = true
 
         queueListView.onQualityClick = { [weak self] item, rect in
-            guard let self = self, item.state == .pending else { return }
+            guard let self = self, (item.state == .pending || item.state == .failed) else { return }
             let opts = [Loc.t("q.best"), Loc.t("q.1080"), Loc.t("q.720"), Loc.t("q.480"), Loc.t("q.audio")]
             StudioPopupMenuHelper.show(options: opts, selectedIndex: item.qualityIndex, in: self.queueListView, anchorRect: rect) { picked in
                 item.qualityIndex = max(0, min(4, picked))
@@ -594,7 +598,7 @@ final class MainWindowController: NSObject, NSWindowDelegate {
                 }
                 return
             }
-            guard item.state == .pending else { return }
+            guard item.state == .pending || item.state == .failed else { return }
             if let picked = self.pickFolderModal(initialPath: item.folder), !picked.isEmpty {
                 item.folder = picked
                 self.saveQueueState()
@@ -610,6 +614,19 @@ final class MainWindowController: NSObject, NSWindowDelegate {
             self.downloadQueue.removeAll { $0 === item }
             self.saveQueueState()
             self.syncQueueState()
+        }
+        queueListView.onRetryClick = { [weak self] item in
+            guard let self = self, item.state == .failed else { return }
+            item.state = .pending
+            item.errorText = ""
+            item.progressPercent = -1
+            self.saveQueueState()
+            self.syncQueueState()
+            if self.activeQueueToken == nil {
+                let waiting = self.downloadQueue.filter { $0.state == .pending }.count
+                self.statusLabel.stringValue = Loc.f("status.queued_ready", waiting)
+                self.statusLabel.textColor = Theme.accent
+            }
         }
 
         for v in [statusLabel, percentLabel, progressBar, downloadBtn, addQueueBtn, cancelBtn, openFolderBtn, updateBtn,
@@ -786,8 +803,17 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         if !hasLogActivity {
             logTextView.string = Loc.t("log.welcome")
             let waiting = downloadQueue.filter { $0.state == .pending }.count
-            statusLabel.stringValue = waiting > 0 ? Loc.f("status.queued_ready", waiting) : Loc.t("status.ready")
-            statusLabel.textColor = Theme.accent
+            let failed = downloadQueue.filter { $0.state == .failed }.count
+            if waiting > 0 {
+                statusLabel.stringValue = Loc.f("status.queued_ready", waiting)
+                statusLabel.textColor = Theme.accent
+            } else if failed > 0 {
+                statusLabel.stringValue = Loc.f("status.queued_failed", failed)
+                statusLabel.textColor = Theme.warnText
+            } else {
+                statusLabel.stringValue = Loc.t("status.ready")
+                statusLabel.textColor = Theme.accent
+            }
             percentLabel.stringValue = ""
         }
         footerLeft.stringValue = Loc.t("footer.left")
@@ -1067,13 +1093,19 @@ final class MainWindowController: NSObject, NSWindowDelegate {
     private func refreshQueueHeaderText() {
         let active = downloadQueue.filter { $0.state == .downloading }.count
         let waiting = downloadQueue.filter { $0.state == .pending }.count
-        let done = downloadQueue.filter { $0.state == .completed }.count
+        let failed = downloadQueue.filter { $0.state == .failed }.count
         if active > 0 {
-            queueTitle.stringValue = Loc.f("queue.header_active", active, waiting)
+            queueTitle.stringValue = failed > 0
+                ? Loc.f("queue.header_active_failed", active, waiting, failed)
+                : Loc.f("queue.header_active", active, waiting)
+        } else if waiting > 0 && failed > 0 {
+            queueTitle.stringValue = Loc.f("queue.header_waiting_failed", waiting, failed)
         } else if waiting > 0 {
             queueTitle.stringValue = Loc.f("queue.header_waiting", waiting)
+        } else if failed > 0 {
+            queueTitle.stringValue = Loc.f("queue.header_failed", failed)
         } else {
-            queueTitle.stringValue = Loc.f("queue.header_done", done)
+            queueTitle.stringValue = Loc.f("queue.header_done", 0)
         }
     }
 
@@ -1450,20 +1482,53 @@ final class MainWindowController: NSObject, NSWindowDelegate {
 
         if linkRows.contains(where: { !$0.input.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) {
             let added = enqueueRowsFromInputs()
-            if added.isEmpty && !downloadQueue.contains(where: { $0.state == .pending }) {
+            if added.isEmpty && !downloadQueue.contains(where: { $0.state == .pending || $0.state == .failed }) {
                 showWarning(Loc.t("err.no_valid_urls"))
                 return
             }
         }
 
         if !downloadQueue.contains(where: { $0.state == .pending }) {
-            showWarning(Loc.t("err.need_url"))
-            return
+            let failedItems = downloadQueue.filter { $0.state == .failed }
+            if !failedItems.isEmpty {
+                for item in failedItems {
+                    item.state = .pending
+                    item.errorText = ""
+                    item.progressPercent = -1
+                }
+                saveQueueState()
+                syncQueueState()
+            } else {
+                showWarning(Loc.t("err.need_url"))
+                return
+            }
         }
 
         folderBox.text = currentMainFolderPath()
         if persistSettings { saveSettings() }
         processQueue()
+    }
+
+    private static func isRateLimitErrorMessage(_ text: String) -> Bool {
+        let lower = text.lowercased()
+        return lower.contains("http error 429") ||
+            lower.contains("too many requests") ||
+            lower.contains("confirm you're not a bot") ||
+            lower.contains("confirm you\u{2019}re not a bot")
+    }
+
+    private static func friendlyError(_ message: String) -> String {
+        let lower = message.lowercased()
+        if lower.contains("http error 429") || lower.contains("too many requests") {
+            return Loc.t("err.rate_limited") + "\n\n" + message
+        }
+        if lower.contains("members-only") || lower.contains("join this channel") {
+            return Loc.f("err.members_only", message)
+        }
+        if lower.contains("sign in") || lower.contains("not a bot") {
+            return Loc.f("err.sign_in", message)
+        }
+        return message
     }
 
     private func processQueue() {
@@ -1492,6 +1557,9 @@ final class MainWindowController: NSObject, NSWindowDelegate {
             var completedCount = 0
             var failedCount = 0
             var abortedAll = false
+            var rateLimitPaused = false
+            var consecutiveRateLimits = 0
+            var recentRateLimited: [QueuedDownloadItem] = []
 
             while !masterToken.isCancelled {
                 var nextItem: QueuedDownloadItem?
@@ -1546,11 +1614,12 @@ final class MainWindowController: NSObject, NSWindowDelegate {
                 do {
                     let res = try engine.download(reqSnapshot, token: itemToken)
                     DispatchQueue.main.sync {
-                        current.savedFile = res.lastFile
                         self.lastSavedFile = res.lastFile
-                        current.state = .completed
-                        current.progressPercent = 100
                         completedCount += 1
+                        consecutiveRateLimits = 0
+                        recentRateLimited.removeAll()
+                        // Auto-remove finished items so only unfinished / failed items stay in the queue
+                        self.downloadQueue.removeAll { $0 === current }
                         self.currentItemToken = nil
                         self.saveQueueState()
                         self.syncQueueState()
@@ -1562,7 +1631,7 @@ final class MainWindowController: NSObject, NSWindowDelegate {
                             current.progressPercent = -1
                             abortedAll = true
                         } else {
-                            current.state = .cancelled
+                            self.downloadQueue.removeAll { $0 === current }
                         }
                         self.currentItemToken = nil
                         self.saveQueueState()
@@ -1570,15 +1639,37 @@ final class MainWindowController: NSObject, NSWindowDelegate {
                     }
                     if abortedAll { break }
                 } catch {
+                    let rawErr = error.localizedDescription
+                    let friendly = Self.friendlyError(rawErr)
+                    var shouldBreak = false
                     DispatchQueue.main.sync {
                         current.state = .failed
-                        current.errorText = error.localizedDescription
+                        current.errorText = friendly
                         failedCount += 1
                         self.currentItemToken = nil
-                        self.appendLog(Loc.t("log.error_prefix") + error.localizedDescription)
+                        self.appendLog(Loc.t("log.error_prefix") + friendly)
+                        if Self.isRateLimitErrorMessage(rawErr) {
+                            consecutiveRateLimits += 1
+                            recentRateLimited.append(current)
+                            if consecutiveRateLimits >= 3 {
+                                for rl in recentRateLimited {
+                                    rl.state = .pending
+                                    rl.errorText = ""
+                                    rl.progressPercent = -1
+                                }
+                                failedCount = max(0, failedCount - recentRateLimited.count)
+                                recentRateLimited.removeAll()
+                                rateLimitPaused = true
+                                shouldBreak = true
+                            }
+                        } else {
+                            consecutiveRateLimits = 0
+                            recentRateLimited.removeAll()
+                        }
                         self.saveQueueState()
                         self.syncQueueState()
                     }
+                    if shouldBreak { break }
                 }
             }
 
@@ -1597,6 +1688,16 @@ final class MainWindowController: NSObject, NSWindowDelegate {
                     self.statusLabel.textColor = Theme.textSecondary
                     self.percentLabel.stringValue = ""
                     self.appendLog(Loc.t("log.cancelled"))
+                } else if rateLimitPaused {
+                    let rlMsg = Loc.t("err.rate_limited")
+                    self.appendLog(Loc.t("log.error_prefix") + rlMsg)
+                    self.progressBar.isIndeterminate = false
+                    self.progressBar.barStart = Theme.warnText
+                    self.progressBar.barEnd = Theme.warnText
+                    self.statusLabel.stringValue = Loc.t("status.rate_limited")
+                    self.statusLabel.textColor = Theme.warnText
+                    self.percentLabel.stringValue = ""
+                    self.showWarning(rlMsg)
                 } else if completedCount > 0 {
                     let clean = (failedCount == 0)
                     self.progressBar.isIndeterminate = false
@@ -1621,7 +1722,7 @@ final class MainWindowController: NSObject, NSWindowDelegate {
     }
 
     private func runEngineUpdate() {
-        guard activeQueueToken == nil && !isUpdatingEngine && !updateBtn.visualMuted else { return }
+        guard activeQueueToken == nil && !isUpdatingEngine else { return }
         let token = CancellationToken()
         activeQueueToken = token
         setEngineUpdateLock(true)
@@ -1722,7 +1823,7 @@ final class MainWindowController: NSObject, NSWindowDelegate {
     static func serializeQueueEntries(_ list: [QueuedDownloadItem]) throws -> Data {
         let entries: [SavedQueueEntry] = list.compactMap { q in
             let u = q.url.trimmingCharacters(in: .whitespacesAndNewlines)
-            if u.isEmpty { return nil }
+            if u.isEmpty || q.state == .completed || q.state == .cancelled { return nil }
             return SavedQueueEntry(
                 id: q.id.isEmpty ? UUID().uuidString : q.id,
                 url: u,
@@ -1750,8 +1851,8 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         var out: [QueuedDownloadItem] = []
         for e in entries {
             let u = URLParser.normalizeBilibiliUrlString(e.url.trimmingCharacters(in: .whitespacesAndNewlines))
-            if u.isEmpty { continue }
-            let st = intToRestoredState(e.state)
+            if u.isEmpty || e.state == 2 || e.state == 4 { continue }
+            let st: QueueItemState = (e.state == 3) ? .failed : .pending
             let item = QueuedDownloadItem(
                 id: e.id.isEmpty ? UUID().uuidString : e.id,
                 url: u,
@@ -1768,7 +1869,7 @@ final class MainWindowController: NSObject, NSWindowDelegate {
                 replaceTitle: e.replaceTitle,
                 state: st
             )
-            item.progressPercent = (st == .completed) ? 100 : -1
+            item.progressPercent = -1
             item.savedFile = e.savedFile
             item.errorText = e.errorText
             out.append(item)
@@ -1789,12 +1890,14 @@ final class MainWindowController: NSObject, NSWindowDelegate {
               let restored = try? Self.deserializeQueueEntries(data, fallbackFolder: ToolPaths.defaultDownloadsDir) else {
             return
         }
+        let rawCount = ((try? JSONDecoder().decode([SavedQueueEntry].self, from: data))?.count) ?? restored.count
         downloadQueue = restored
+        if restored.count != rawCount { saveQueueState() }
         let missing = restored.filter { $0.displayTitle.isEmpty }.prefix(16).map {
             PreviewService.placeholder(for: $0.url, channelScope: $0.channelScope)
         }
         if !missing.isEmpty {
-            PreviewService.fetchBatch(Array(missing)) { [weak self] in
+            PreviewService.fetchBatch(Array(missing), forceBulkLightMode: true) { [weak self] in
                 self?.syncQueueTitlesFromPreviews()
             }
         }
@@ -1984,7 +2087,25 @@ final class MainWindowController: NSObject, NSWindowDelegate {
             "Queue persistence restores interrupted Downloading items as Pending without data loss"
         )
 
-        return ["CoreChecksPassed": 6]
+        // 6. Auto-prune Completed & Cancelled entries while preserving Pending/Failed + nightly version comparison
+        let legacyEntries = [
+            SavedQueueEntry(id: "d1", url: "https://youtu.be/dQw4w9WgXcQ", displayTitle: "Done", folder: dirA, qualityIndex: 1, videoFormat: 0, audioFormat: 6, noAudio: true, forResolve: true, compression: 0, channelScope: 0, customName: "", replaceTitle: false, state: 2, savedFile: nil, errorText: ""),
+            SavedQueueEntry(id: "s1", url: "https://youtu.be/jNQXAC9IVRw", displayTitle: "Skip", folder: dirA, qualityIndex: 1, videoFormat: 0, audioFormat: 6, noAudio: true, forResolve: true, compression: 0, channelScope: 0, customName: "", replaceTitle: false, state: 4, savedFile: nil, errorText: ""),
+            SavedQueueEntry(id: "f1", url: "https://youtu.be/LXb3EKWsInQ", displayTitle: "Fail", folder: dirB, qualityIndex: 1, videoFormat: 0, audioFormat: 6, noAudio: true, forResolve: true, compression: 0, channelScope: 0, customName: "", replaceTitle: false, state: 3, savedFile: nil, errorText: "HTTP Error 429"),
+            SavedQueueEntry(id: "w1", url: "https://vimeo.com/266717949", displayTitle: "Wait", folder: dirB, qualityIndex: 1, videoFormat: 0, audioFormat: 6, noAudio: true, forResolve: true, compression: 0, channelScope: 0, customName: "", replaceTitle: false, state: 0, savedFile: nil, errorText: "")
+        ]
+        let legacyData = try JSONEncoder().encode(legacyEntries)
+        let prunedQ = try Self.deserializeQueueEntries(legacyData, fallbackFolder: ToolPaths.defaultDownloadsDir)
+        try require(
+            prunedQ.count == 2 &&
+            prunedQ[0].state == .failed && prunedQ[0].errorText == "HTTP Error 429" &&
+            prunedQ[1].state == .pending &&
+            DownloadEngine.compareYtDlpVersions("2026.12.22.232701", "2026.12.12") > 0 &&
+            DownloadEngine.compareYtDlpVersions("2026.12.22.232701", "2026.12.22.232701") == 0,
+            "Legacy Completed/Cancelled queue rows auto-prune while Pending/Failed persist and nightly versions compare accurately"
+        )
+
+        return ["CoreChecksPassed": 7]
     }
 }
 

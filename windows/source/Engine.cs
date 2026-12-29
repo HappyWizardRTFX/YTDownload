@@ -915,13 +915,35 @@ namespace YTDownload
                     throw new FileNotFoundException(Loc.F("err.tool_missing", name));
         }
 
+        string TryFindCookiesFile()
+        {
+            try {
+                string parentDir = Path.GetDirectoryName(tools);
+                string[] candidates = String.IsNullOrEmpty(parentDir)
+                    ? new[] { Path.Combine(tools, "cookies.txt") }
+                    : new[] { Path.Combine(parentDir, "cookies.txt"), Path.Combine(tools, "cookies.txt") };
+                for (int i = 0; i < candidates.Length; i++) {
+                    string p = candidates[i];
+                    if (File.Exists(p) && new FileInfo(p).Length > 0) return p;
+                }
+            } catch { }
+            return null;
+        }
+
         List<string> BaseArguments()
         {
-            return new List<string> {
+            var args = new List<string> {
                 "--ignore-config", "--no-plugin-dirs", "--no-colors", "--encoding", "utf-8",
                 "--js-runtimes", "deno:" + Path.Combine(tools, "deno.exe"),
-                "--ffmpeg-location", tools, "--socket-timeout", "20", "--retries", "3", "--fragment-retries", "3"
+                "--ffmpeg-location", tools, "--socket-timeout", "20", "--retries", "3", "--fragment-retries", "3",
+                "--sleep-requests", "1"
             };
+            string cookies = TryFindCookiesFile();
+            if (!String.IsNullOrEmpty(cookies)) {
+                args.Add("--cookies");
+                args.Add(cookies);
+            }
+            return args;
         }
 
         public static string Selector(int height, ExportFormat format, bool noAudio)
@@ -1892,8 +1914,57 @@ namespace YTDownload
         public void Update(CancellationToken token)
         {
             CheckTools(); progress(Loc.T("eng.updating"), -1);
-            Runner.Run(Path.Combine(tools, "yt-dlp.exe"), new[] { "--ignore-config", "--update" }, log, log, token);
+            string ytDlp = Path.Combine(tools, "yt-dlp.exe");
+            try {
+                Runner.Run(ytDlp, new[] { "--ignore-config", "--update-to", "nightly" }, log, log, token);
+            } catch (ToolExitException) {
+                Runner.Run(ytDlp, new[] { "--ignore-config", "--update" }, log, log, token);
+            }
             progress(Loc.T("eng.updated"), 100);
+        }
+
+        internal static int CompareYtDlpVersions(string a, string b)
+        {
+            string[] pa = (a ?? "").Trim().Split(new[] { '.' }, StringSplitOptions.RemoveEmptyEntries);
+            string[] pb = (b ?? "").Trim().Split(new[] { '.' }, StringSplitOptions.RemoveEmptyEntries);
+            int max = Math.Max(pa.Length, pb.Length);
+            for (int i = 0; i < max; i++) {
+                long va = 0, vb = 0;
+                bool oka = i < pa.Length && Int64.TryParse(pa[i], NumberStyles.Integer, CultureInfo.InvariantCulture, out va);
+                bool okb = i < pb.Length && Int64.TryParse(pb[i], NumberStyles.Integer, CultureInfo.InvariantCulture, out vb);
+                if (oka && okb) {
+                    if (va != vb) return va < vb ? -1 : 1;
+                } else {
+                    string sa = i < pa.Length ? pa[i] : "";
+                    string sb = i < pb.Length ? pb[i] : "";
+                    int cmp = String.CompareOrdinal(sa, sb);
+                    if (cmp != 0) return cmp;
+                }
+            }
+            return 0;
+        }
+
+        static string FetchLatestGithubTag(string repoSlug)
+        {
+            try {
+                var req = (HttpWebRequest)WebRequest.Create("https://github.com/" + repoSlug + "/releases/latest");
+                req.Method = "HEAD";
+                req.AllowAutoRedirect = false;
+                req.Timeout = 4500;
+                req.ReadWriteTimeout = 4500;
+                req.UserAgent = "YTDownload/3.4";
+                HttpWebResponse resp = null;
+                try { resp = (HttpWebResponse)req.GetResponse(); }
+                catch (WebException wex) { resp = wex.Response as HttpWebResponse; }
+                if (resp != null) {
+                    using (resp) {
+                        string loc = resp.Headers["Location"] ?? "";
+                        int tagIdx = loc.LastIndexOf("/tag/", StringComparison.OrdinalIgnoreCase);
+                        if (tagIdx >= 0) return loc.Substring(tagIdx + 5).Trim().Trim('/');
+                    }
+                }
+            } catch { }
+            return "";
         }
 
         public EngineUpdateInfo CheckUpdateStatus(CancellationToken token)
@@ -1908,28 +1979,17 @@ namespace YTDownload
             }
             if (String.IsNullOrEmpty(info.LocalVersion)) return info;
 
-            try {
-                var req = (HttpWebRequest)WebRequest.Create("https://github.com/yt-dlp/yt-dlp/releases/latest");
-                req.Method = "HEAD";
-                req.AllowAutoRedirect = false;
-                req.Timeout = 4500;
-                req.ReadWriteTimeout = 4500;
-                req.UserAgent = "YTDownload/3.0";
-                HttpWebResponse resp = null;
-                try { resp = (HttpWebResponse)req.GetResponse(); }
-                catch (WebException wex) { resp = wex.Response as HttpWebResponse; }
-                if (resp != null) {
-                    using (resp) {
-                        string loc = resp.Headers["Location"] ?? "";
-                        int tagIdx = loc.LastIndexOf("/tag/", StringComparison.OrdinalIgnoreCase);
-                        if (tagIdx >= 0) info.RemoteVersion = loc.Substring(tagIdx + 5).Trim().Trim('/');
-                    }
-                }
-            } catch { }
+            string stableTag = FetchLatestGithubTag("yt-dlp/yt-dlp");
+            string nightlyTag = FetchLatestGithubTag("yt-dlp/yt-dlp-nightly-builds");
+            string bestRemote = stableTag;
+            if (!String.IsNullOrEmpty(nightlyTag) &&
+                (String.IsNullOrEmpty(bestRemote) || CompareYtDlpVersions(nightlyTag, bestRemote) > 0)) {
+                bestRemote = nightlyTag;
+            }
+            info.RemoteVersion = bestRemote;
 
             if (!String.IsNullOrEmpty(info.RemoteVersion)) {
-                bool upToDate = String.Equals(info.LocalVersion, info.RemoteVersion, StringComparison.OrdinalIgnoreCase) ||
-                    String.CompareOrdinal(info.LocalVersion, info.RemoteVersion) >= 0;
+                bool upToDate = CompareYtDlpVersions(info.LocalVersion, info.RemoteVersion) >= 0;
                 info.State = upToDate ? EngineUpdateState.UpToDate : EngineUpdateState.UpdateAvailable;
             }
             return info;

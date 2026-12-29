@@ -91,8 +91,9 @@ if [[ "${BUNDLE_TOOLS:-1}" == "1" ]]; then
   TMP_TOOLS="${DIST_DIR}/tmp_tools"
   mkdir -p "${TMP_TOOLS}"
 
-  # 1. yt-dlp_macos (official Universal Mach-O binary)
-  curl -fsSL "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_macos" -o "${TOOLS_DIR}/yt-dlp"
+  # 1. yt-dlp_macos (official Universal Mach-O binary, nightly preferred with stable fallback)
+  curl -fsSL "https://github.com/yt-dlp/yt-dlp-nightly-builds/releases/latest/download/yt-dlp_macos" -o "${TOOLS_DIR}/yt-dlp" \
+    || curl -fsSL "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_macos" -o "${TOOLS_DIR}/yt-dlp"
   chmod 755 "${TOOLS_DIR}/yt-dlp"
 
   # 2. Static ffmpeg & ffprobe (Universal via lipo of arm64 + x64)

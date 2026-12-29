@@ -410,7 +410,7 @@ namespace YTDownload
             versionPill = new PillBadge {
                 Location = new Point(S(222), S(11)), Font = UiScale.Font(8F, FontStyle.Bold), Height = S(21)
             };
-            versionPill.SetStyle("v3.3", Theme.SoftAccentBg, Theme.SoftAccentBorder, Theme.Accent);
+            versionPill.SetStyle("v3.4", Theme.SoftAccentBg, Theme.SoftAccentBorder, Theme.Accent);
             subtitleLabel = new Label {
                 Font = UiScale.Font(9.5F), ForeColor = Theme.TextSecondary, UseMnemonic = false,
                 Location = new Point(S(60), S(37)), AutoSize = true, BackColor = Theme.Bg
@@ -813,6 +813,7 @@ namespace YTDownload
             queueView.QualityClicked += OnQueueItemQualityClicked;
             queueView.FolderClicked += OnQueueItemFolderClicked;
             queueView.RemoveClicked += OnQueueItemRemoveClicked;
+            queueView.RetryClicked += OnQueueItemRetryClicked;
             actionGrid.Controls.Add(queueView, 0, 5);
 
             start.Click += async delegate { await StartOrResumeQueue(); };
@@ -1321,8 +1322,17 @@ namespace YTDownload
             if (!hasLogActivity) {
                 messages.Text = Loc.T("log.welcome");
                 int waitingCount = downloadQueue.Count(q => q.State == QueueItemState.Pending);
-                status.Text = waitingCount > 0 ? Loc.F("status.queued_ready", waitingCount) : Loc.T("status.ready");
-                status.ForeColor = Theme.Accent;
+                int failedCount = downloadQueue.Count(q => q.State == QueueItemState.Failed);
+                if (waitingCount > 0) {
+                    status.Text = Loc.F("status.queued_ready", waitingCount);
+                    status.ForeColor = Theme.Accent;
+                } else if (failedCount > 0) {
+                    status.Text = Loc.F("status.queued_failed", failedCount);
+                    status.ForeColor = Theme.WarnText;
+                } else {
+                    status.Text = Loc.T("status.ready");
+                    status.ForeColor = Theme.Accent;
+                }
                 percentLabel.Text = "";
             }
 
@@ -1708,10 +1718,20 @@ namespace YTDownload
             if (queueTitle == null) return;
             int active = downloadQueue.Count(q => q.State == QueueItemState.Downloading);
             int waiting = downloadQueue.Count(q => q.State == QueueItemState.Pending);
-            int done = downloadQueue.Count(q => q.State == QueueItemState.Completed);
-            if (active > 0) queueTitle.Text = Loc.F("queue.header_active", active, waiting);
-            else if (waiting > 0) queueTitle.Text = Loc.F("queue.header_waiting", waiting);
-            else queueTitle.Text = Loc.F("queue.header_done", done);
+            int failed = downloadQueue.Count(q => q.State == QueueItemState.Failed);
+            if (active > 0) {
+                queueTitle.Text = failed > 0
+                    ? Loc.F("queue.header_active_failed", active, waiting, failed)
+                    : Loc.F("queue.header_active", active, waiting);
+            } else if (waiting > 0 && failed > 0) {
+                queueTitle.Text = Loc.F("queue.header_waiting_failed", waiting, failed);
+            } else if (waiting > 0) {
+                queueTitle.Text = Loc.F("queue.header_waiting", waiting);
+            } else if (failed > 0) {
+                queueTitle.Text = Loc.F("queue.header_failed", failed);
+            } else {
+                queueTitle.Text = Loc.F("queue.header_done", 0);
+            }
         }
 
         void SyncQueueTitlesFromPreviews()
@@ -1779,7 +1799,7 @@ namespace YTDownload
 
         void OnQueueItemQualityClicked(QueuedDownloadItem item, Rectangle anchorRect)
         {
-            if (item == null || item.State != QueueItemState.Pending) return;
+            if (item == null || (item.State != QueueItemState.Pending && item.State != QueueItemState.Failed)) return;
             var opts = new[] { Loc.T("q.best"), Loc.T("q.1080"), Loc.T("q.720"), Loc.T("q.480"), Loc.T("q.audio") };
             DarkMenuPopup.Show(queueView, anchorRect, opts, item.QualityIndex, delegate(int picked) {
                 item.QualityIndex = Math.Max(0, Math.Min(4, picked));
@@ -1801,12 +1821,27 @@ namespace YTDownload
                 } catch { }
                 return;
             }
-            if (item.State != QueueItemState.Pending) return;
+            if (item.State != QueueItemState.Pending && item.State != QueueItemState.Failed) return;
             string picked = PickFolderDialog(item.Folder);
             if (!String.IsNullOrWhiteSpace(picked)) {
                 item.Folder = picked;
                 SaveQueueState();
                 queueView.Invalidate();
+            }
+        }
+
+        void OnQueueItemRetryClicked(QueuedDownloadItem item)
+        {
+            if (item == null || item.State != QueueItemState.Failed) return;
+            item.State = QueueItemState.Pending;
+            item.ErrorText = "";
+            item.ProgressPercent = -1;
+            SaveQueueState();
+            SyncQueueLayout();
+            if (cancellation == null) {
+                int waiting = downloadQueue.Count(q => q.State == QueueItemState.Pending);
+                status.Text = Loc.F("status.queued_ready", waiting);
+                status.ForeColor = Theme.Accent;
             }
         }
 
@@ -1946,20 +1981,40 @@ namespace YTDownload
                 NewEngine().CheckTools();
                 if (linkRows.Any(r => !String.IsNullOrWhiteSpace(r.Input.Text))) {
                     var added = EnqueueRowsFromInputs();
-                    if (added.Count == 0 && !downloadQueue.Any(q => q.State == QueueItemState.Pending)) {
+                    if (added.Count == 0 && !downloadQueue.Any(q => q.State == QueueItemState.Pending || q.State == QueueItemState.Failed)) {
                         CreateRequest(); // triggers exact validation error message
                     }
                 }
             } catch (Exception ex) { Report(ex.Message); return; }
 
             if (!downloadQueue.Any(q => q.State == QueueItemState.Pending)) {
-                Report(Loc.T("err.need_url"));
-                return;
+                var retryItems = downloadQueue.Where(q => q.State == QueueItemState.Failed).ToList();
+                if (retryItems.Count > 0) {
+                    for (int i = 0; i < retryItems.Count; i++) {
+                        retryItems[i].State = QueueItemState.Pending;
+                        retryItems[i].ErrorText = "";
+                        retryItems[i].ProgressPercent = -1;
+                    }
+                    SaveQueueState();
+                    SyncQueueLayout();
+                } else {
+                    Report(Loc.T("err.need_url"));
+                    return;
+                }
             }
 
             folder.Text = CurrentMainFolderPath();
             if (persistSettings) SaveSettings();
             await ProcessQueueAsync();
+        }
+
+        static bool IsRateLimitErrorMessage(string text)
+        {
+            if (String.IsNullOrWhiteSpace(text)) return false;
+            return text.IndexOf("HTTP Error 429", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                text.IndexOf("Too Many Requests", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                text.IndexOf("confirm you're not a bot", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                text.IndexOf("confirm you\u2019re not a bot", StringComparison.OrdinalIgnoreCase) >= 0;
         }
 
         async Task ProcessQueueAsync()
@@ -1986,6 +2041,9 @@ namespace YTDownload
             int completedThisSession = 0;
             int failedThisSession = 0;
             bool abortedAll = false;
+            bool rateLimitPaused = false;
+            int consecutiveRateLimits = 0;
+            var recentRateLimited = new List<QueuedDownloadItem>();
 
             try {
                 while (!cancellation.IsCancellationRequested) {
@@ -2023,11 +2081,12 @@ namespace YTDownload
                                 Progress(prefix + msg, pct);
                             });
                             var result = await Task.Run(() => engine.Download(itemReq, itemToken));
-                            next.SavedFile = result.LastFile;
                             lastFile = result.LastFile;
-                            next.State = QueueItemState.Completed;
-                            next.ProgressPercent = 100;
                             completedThisSession++;
+                            consecutiveRateLimits = 0;
+                            recentRateLimited.Clear();
+                            // Auto-remove completed items so only unfinished / failed downloads remain in queue
+                            downloadQueue.Remove(next);
                         } catch (OperationCanceledException) {
                             if (cancellation.IsCancellationRequested) {
                                 next.State = QueueItemState.Pending;
@@ -2037,14 +2096,35 @@ namespace YTDownload
                                 break;
                             } else {
                                 // Only this single item was skipped via its × button
-                                next.State = QueueItemState.Cancelled;
+                                downloadQueue.Remove(next);
                                 Log("Skipped active item: " + next.Url);
                             }
                         } catch (Exception ex) {
+                            string rawErr = ex.Message ?? "";
                             next.State = QueueItemState.Failed;
                             next.ErrorText = FriendlyError(ex);
                             failedThisSession++;
                             Log(Loc.T("log.error_prefix") + next.ErrorText);
+                            if (IsRateLimitErrorMessage(rawErr)) {
+                                consecutiveRateLimits++;
+                                recentRateLimited.Add(next);
+                                if (consecutiveRateLimits >= 3) {
+                                    for (int ri = 0; ri < recentRateLimited.Count; ri++) {
+                                        recentRateLimited[ri].State = QueueItemState.Pending;
+                                        recentRateLimited[ri].ErrorText = "";
+                                        recentRateLimited[ri].ProgressPercent = -1;
+                                    }
+                                    failedThisSession = Math.Max(0, failedThisSession - recentRateLimited.Count);
+                                    recentRateLimited.Clear();
+                                    rateLimitPaused = true;
+                                    SaveQueueState();
+                                    SyncQueueLayout();
+                                    break;
+                                }
+                            } else {
+                                consecutiveRateLimits = 0;
+                                recentRateLimited.Clear();
+                            }
                         } finally {
                             activeQueueItem = null;
                         }
@@ -2061,6 +2141,16 @@ namespace YTDownload
                     percentLabel.Text = "";
                     taskbar.SetState(this, TaskbarProgressState.NoProgress);
                     Log(Loc.T("log.cancelled"));
+                } else if (rateLimitPaused) {
+                    string rlMsg = Loc.T("err.rate_limited");
+                    Log(Loc.T("log.error_prefix") + rlMsg);
+                    status.Text = Loc.T("status.rate_limited");
+                    status.ForeColor = Theme.WarnText;
+                    bar.Indeterminate = false;
+                    bar.BarColorStart = Theme.WarnText; bar.BarColorEnd = Theme.WarnText;
+                    percentLabel.Text = "";
+                    taskbar.SetState(this, TaskbarProgressState.Paused);
+                    MessageBox.Show(this, rlMsg, "YTDownload", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 } else if (completedThisSession > 0) {
                     bool clean = failedThisSession == 0;
                     status.Text = Loc.F("eng.done_summary", Loc.FileCountLabel(completedThisSession)) +
@@ -2126,20 +2216,20 @@ namespace YTDownload
 
         async Task UpdateEngine()
         {
-            if (cancellation != null || isUpdatingEngine || update.VisualMuted) return;
+            if (cancellation != null || isUpdatingEngine) return;
             isUpdatingEngine = true;
             BeginWork();
             try {
                 await Task.Run(() => NewEngine().Update(cancellation.Token));
-                string newVer = "";
+                EngineUpdateInfo refreshed = new EngineUpdateInfo { State = EngineUpdateState.UpToDate };
                 try {
-                    using (var cts = new CancellationTokenSource(4000))
-                        newVer = NewEngine().CheckUpdateStatus(cts.Token).LocalVersion;
+                    using (var cts = new CancellationTokenSource(5500))
+                        refreshed = await Task.Run(() => NewEngine().CheckUpdateStatus(cts.Token));
                 } catch { }
                 engineUpdate = new EngineUpdateInfo {
                     State = EngineUpdateState.UpToDate,
-                    LocalVersion = newVer,
-                    RemoteVersion = newVer
+                    LocalVersion = refreshed.LocalVersion,
+                    RemoteVersion = String.IsNullOrEmpty(refreshed.RemoteVersion) ? refreshed.LocalVersion : refreshed.RemoteVersion
                 };
                 status.ForeColor = Theme.SuccessText;
                 bar.Indeterminate = false;
@@ -2299,7 +2389,13 @@ namespace YTDownload
 
         static string FriendlyError(Exception exception)
         {
-            string message = exception.Message;
+            string message = exception.Message ?? "";
+            if (message.IndexOf("HTTP Error 429", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                message.IndexOf("Too Many Requests", StringComparison.OrdinalIgnoreCase) >= 0)
+                return Loc.T("err.rate_limited") + "\r\n\r\n" + message;
+            if (message.IndexOf("members-only", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                message.IndexOf("Join this channel", StringComparison.OrdinalIgnoreCase) >= 0)
+                return Loc.F("err.members_only", message);
             if (message.Contains("Sign in") || message.Contains("not a bot"))
                 return Loc.F("err.sign_in", message);
             if (message.Contains("No space left") || message.Contains("There is not enough space"))
@@ -2397,6 +2493,7 @@ namespace YTDownload
                 for (int i = 0; i < source.Count; i++) {
                     var q = source[i];
                     if (q == null || String.IsNullOrWhiteSpace(q.Url)) continue;
+                    if (q.State == QueueItemState.Completed || q.State == QueueItemState.Cancelled) continue;
                     list.Add(new SavedQueueEntry {
                         Id = String.IsNullOrWhiteSpace(q.Id) ? Guid.NewGuid().ToString("N") : q.Id,
                         Url = q.Url,
@@ -2444,11 +2541,12 @@ namespace YTDownload
                     : (Array.IndexOf(CompressionPresetOrder, (CompressionMode)e.Compression) >= 0 ? (CompressionMode)e.Compression : CompressionMode.None);
                 var scope = (e.ChannelScope >= 0 && e.ChannelScope <= 3) ? (ChannelTabScope)e.ChannelScope : ChannelTabScope.VideosOnly;
 
-                QueueItemState st;
-                if (e.State == (int)QueueItemState.Completed) st = QueueItemState.Completed;
-                else if (e.State == (int)QueueItemState.Failed) st = QueueItemState.Failed;
-                else if (e.State == (int)QueueItemState.Cancelled) st = QueueItemState.Cancelled;
-                else st = QueueItemState.Pending; // Both Pending (0) and interrupted Downloading (1) resume as Pending
+                if (e.State == (int)QueueItemState.Completed || e.State == (int)QueueItemState.Cancelled)
+                    continue; // Auto-prune finished or skipped entries
+
+                QueueItemState st = e.State == (int)QueueItemState.Failed
+                    ? QueueItemState.Failed
+                    : QueueItemState.Pending; // Both Pending (0) and interrupted Downloading (1) resume as Pending
 
                 restored.Add(new QueuedDownloadItem {
                     Id = String.IsNullOrWhiteSpace(e.Id) ? Guid.NewGuid().ToString("N") : e.Id,
@@ -2465,7 +2563,7 @@ namespace YTDownload
                     CustomName = e.CustomName ?? "",
                     ReplaceTitle = e.ReplaceTitle,
                     State = st,
-                    ProgressPercent = st == QueueItemState.Completed ? 100 : -1,
+                    ProgressPercent = -1,
                     SavedFile = e.SavedFile ?? "",
                     ErrorText = e.ErrorText ?? ""
                 });
@@ -2493,9 +2591,12 @@ namespace YTDownload
             try {
                 if (!File.Exists(queuePath)) return;
                 string raw = File.ReadAllText(queuePath, Encoding.UTF8);
+                var rawEntries = new JavaScriptSerializer { MaxJsonLength = 16 * 1024 * 1024 }.Deserialize<List<SavedQueueEntry>>(raw);
+                int rawCount = rawEntries != null ? rawEntries.Count : 0;
                 var restored = DeserializeQueueEntries(raw, home);
                 downloadQueue.Clear();
                 downloadQueue.AddRange(restored);
+                if (restored.Count != rawCount) SaveQueueState();
 
                 var missingTitlePreviews = new List<LinkPreviewItem>();
                 for (int i = 0; i < downloadQueue.Count; i++) {
@@ -2509,7 +2610,7 @@ namespace YTDownload
                 if (missingTitlePreviews.Count > 0) {
                     LinkPreviewService.FetchBatchAsync(missingTitlePreviews, CancellationToken.None, delegate {
                         Ui(delegate { if (!IsDisposed) SyncQueueTitlesFromPreviews(); });
-                    });
+                    }, true);
                 }
             } catch { }
         }

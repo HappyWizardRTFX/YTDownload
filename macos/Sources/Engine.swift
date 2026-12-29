@@ -851,7 +851,20 @@ final class LinkPreviewItem {
 enum PreviewService {
     private static var cache: [String: LinkPreviewItem] = [:]
     private static var completedCollections: [String: CachedCollectionInfo] = [:]
+    private static var youtubeWatchCooldownUntil: Date = .distantPast
     private static let cacheLock = NSLock()
+
+    private static func isYouTubeWatchCoolingDown() -> Bool {
+        cacheLock.lock()
+        defer { cacheLock.unlock() }
+        return Date() < youtubeWatchCooldownUntil
+    }
+
+    private static func markYouTubeWatchCooldown() {
+        cacheLock.lock()
+        youtubeWatchCooldownUntil = Date().addingTimeInterval(300)
+        cacheLock.unlock()
+    }
     private static let lengthRegex = try! NSRegularExpression(pattern: "\"lengthSeconds\"\\s*:\\s*\"(\\d+)\"", options: [])
     private static let ogTitleRegex = try! NSRegularExpression(pattern: "<meta\\s+property=\"og:title\"\\s+content=\"([^\"]+)\"", options: [.caseInsensitive])
     private static let ogImageRegex = try! NSRegularExpression(pattern: "<meta\\s+property=\"og:image\"\\s+content=\"([^\"]+)\"", options: [.caseInsensitive])
@@ -889,17 +902,18 @@ enum PreviewService {
         return item
     }
 
-    static func fetchBatch(_ items: [LinkPreviewItem], onUpdate: @escaping () -> Void) {
+    static func fetchBatch(_ items: [LinkPreviewItem], forceBulkLightMode: Bool = false, onUpdate: @escaping () -> Void) {
+        let bulkLight = forceBulkLightMode || items.count > 4
         for item in items.prefix(16) {
             if item.loaded || item.scanning { continue }
             DispatchQueue.global(qos: .userInitiated).async {
-                populateNetwork(item, onPartial: onUpdate)
+                populateNetwork(item, bulkLight: bulkLight, onPartial: onUpdate)
                 DispatchQueue.main.async { onUpdate() }
             }
         }
     }
 
-    private static func populateNetwork(_ item: LinkPreviewItem, onPartial: @escaping () -> Void) {
+    private static func populateNetwork(_ item: LinkPreviewItem, bulkLight: Bool, onPartial: @escaping () -> Void) {
         guard let u = URL(string: item.url), let host = u.host else { item.loaded = true; return }
         var thumbUrl: String? = nil
         var oembedUrl: String? = nil
@@ -966,14 +980,16 @@ enum PreviewService {
         }
 
         if !ytVid.isEmpty {
-            if let htmlData = downloadData("https://www.youtube.com/watch?v=\(ytVid)&hl=en", timeout: 6.0, maxBytes: 1850 * 1024),
-               let html = String(data: htmlData, encoding: .utf8) {
-                parseYouTubeWatchHtml(item, html: html)
+            if !bulkLight && !isYouTubeWatchCoolingDown() {
+                if let htmlData = downloadData("https://www.youtube.com/watch?v=\(ytVid)&hl=en", timeout: 6.0, maxBytes: 1850 * 1024),
+                   let html = String(data: htmlData, encoding: .utf8) {
+                    parseYouTubeWatchHtml(item, html: html)
+                }
+                if !isYouTubeWatchCoolingDown() && (item.streams.isEmpty || item.durationSeconds <= 0) {
+                    populateFallbackViaYtDlp(item, onPartial: onPartial)
+                }
             }
-            if item.streams.isEmpty || item.durationSeconds <= 0 {
-                populateFallbackViaYtDlp(item, onPartial: onPartial)
-            }
-        } else if item.durationSeconds <= 0 || item.streams.isEmpty || item.thumbnail == nil {
+        } else if !bulkLight && (item.durationSeconds <= 0 || item.streams.isEmpty || item.thumbnail == nil) {
             populateFallbackViaYtDlp(item, onPartial: onPartial)
         }
         item.loaded = true
@@ -1228,8 +1244,11 @@ enum PreviewService {
         }
         let sem = DispatchSemaphore(value: 0)
         var out: Data? = nil
-        let task = URLSession.shared.dataTask(with: req) { data, _, _ in
-            if let d = data {
+        let task = URLSession.shared.dataTask(with: req) { data, resp, _ in
+            if let http = resp as? HTTPURLResponse, http.statusCode == 429,
+               urlStr.lowercased().contains("youtube.com") {
+                markYouTubeWatchCooldown()
+            } else if let d = data {
                 out = d.count > maxBytes ? d.prefix(maxBytes) : d
             }
             sem.signal()
@@ -1385,6 +1404,21 @@ enum ToolPaths {
         return nil
     }
 
+    static func findCookiesFile() -> String? {
+        let fm = FileManager.default
+        let candidates = [
+            appSupportDir.appendingPathComponent("cookies.txt").path,
+            writableToolsDir.appendingPathComponent("cookies.txt").path
+        ]
+        for path in candidates {
+            if let attrs = try? fm.attributesOfItem(atPath: path),
+               let sz = attrs[.size] as? NSNumber, sz.int64Value > 0 {
+                return path
+            }
+        }
+        return nil
+    }
+
     static func environmentWithToolPath() -> [String: String] {
         var env = ProcessInfo.processInfo.environment
         let existing = env["PATH"] ?? "/usr/bin:/bin"
@@ -1507,6 +1541,42 @@ final class DownloadEngine {
         return (ytdlp, ffmpeg, ffprobe)
     }
 
+    static func compareYtDlpVersions(_ a: String, _ b: String) -> Int {
+        let pa = a.trimmingCharacters(in: .whitespacesAndNewlines).split(separator: ".").map(String.init)
+        let pb = b.trimmingCharacters(in: .whitespacesAndNewlines).split(separator: ".").map(String.init)
+        let count = max(pa.count, pb.count)
+        for i in 0..<count {
+            let sa = i < pa.count ? pa[i] : ""
+            let sb = i < pb.count ? pb[i] : ""
+            if let va = Int64(sa), let vb = Int64(sb) {
+                if va != vb { return va < vb ? -1 : 1 }
+            } else if sa != sb {
+                return sa < sb ? -1 : 1
+            }
+        }
+        return 0
+    }
+
+    private static func fetchLatestGithubTag(_ repoSlug: String) -> String {
+        guard let url = URL(string: "https://github.com/\(repoSlug)/releases/latest") else { return "" }
+        var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 4.5)
+        req.httpMethod = "HEAD"
+        req.setValue("YTDownload/3.4", forHTTPHeaderField: "User-Agent")
+        let session = URLSession(configuration: .ephemeral, delegate: NoRedirectDelegate(), delegateQueue: nil)
+        let sem = DispatchSemaphore(value: 0)
+        var tag = ""
+        session.dataTask(with: req) { _, resp, _ in
+            if let http = resp as? HTTPURLResponse,
+               let loc = http.value(forHTTPHeaderField: "Location"),
+               let r = loc.range(of: "/tag/", options: .backwards) {
+                tag = loc[r.upperBound...].trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
+            }
+            sem.signal()
+        }.resume()
+        _ = sem.wait(timeout: .now() + 5.0)
+        return tag
+    }
+
     func checkUpdateStatus(token: CancellationToken) -> EngineUpdateInfo {
         var info = EngineUpdateInfo()
         guard let ytdlp = ToolPaths.findTool("yt-dlp") else { return info }
@@ -1516,46 +1586,53 @@ final class DownloadEngine {
         info.localVersion = verOut.trimmingCharacters(in: .whitespacesAndNewlines)
         if info.localVersion.isEmpty { return info }
 
-        if let url = URL(string: "https://github.com/yt-dlp/yt-dlp/releases/latest") {
-            var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 4.5)
-            req.httpMethod = "HEAD"
-            req.setValue("YTDownload/3.0", forHTTPHeaderField: "User-Agent")
-            let session = URLSession(configuration: .ephemeral, delegate: NoRedirectDelegate(), delegateQueue: nil)
-            let sem = DispatchSemaphore(value: 0)
-            session.dataTask(with: req) { _, resp, _ in
-                if let http = resp as? HTTPURLResponse,
-                   let loc = http.value(forHTTPHeaderField: "Location"),
-                   let r = loc.range(of: "/tag/", options: .backwards) {
-                    info.remoteVersion = loc[r.upperBound...].trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
-                }
-                sem.signal()
-            }.resume()
-            _ = sem.wait(timeout: .now() + 5.0)
+        let stableTag = Self.fetchLatestGithubTag("yt-dlp/yt-dlp")
+        let nightlyTag = Self.fetchLatestGithubTag("yt-dlp/yt-dlp-nightly-builds")
+        var bestRemote = stableTag
+        if !nightlyTag.isEmpty && (bestRemote.isEmpty || Self.compareYtDlpVersions(nightlyTag, bestRemote) > 0) {
+            bestRemote = nightlyTag
         }
+        info.remoteVersion = bestRemote
 
         if !info.remoteVersion.isEmpty {
-            info.state = (info.localVersion >= info.remoteVersion) ? .upToDate : .updateAvailable
+            info.state = (Self.compareYtDlpVersions(info.localVersion, info.remoteVersion) >= 0) ? .upToDate : .updateAvailable
         }
         return info
     }
 
     func updateEngine(token: CancellationToken) throws {
         progress(Loc.t("eng.updating"), -1)
-        guard let dlUrl = URL(string: "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_macos") else { return }
-        var req = URLRequest(url: dlUrl, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 45)
-        req.setValue("YTDownload/3.0", forHTTPHeaderField: "User-Agent")
-        let sem = DispatchSemaphore(value: 0)
+        let urls = [
+            "https://github.com/yt-dlp/yt-dlp-nightly-builds/releases/latest/download/yt-dlp_macos",
+            "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_macos"
+        ]
         var fetched: Data?
-        var fetchErr: Error?
-        URLSession.shared.dataTask(with: req) { data, _, err in
-            fetched = data
-            fetchErr = err
-            sem.signal()
-        }.resume()
-        _ = sem.wait(timeout: .now() + 50)
-        try token.throwIfCancelled()
-        if let e = fetchErr { throw e }
-        guard let bin = fetched, bin.count > 1_000_000 else {
+        var lastErr: Error?
+        for urlStr in urls {
+            guard let dlUrl = URL(string: urlStr) else { continue }
+            var req = URLRequest(url: dlUrl, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 45)
+            req.setValue("YTDownload/3.4", forHTTPHeaderField: "User-Agent")
+            let sem = DispatchSemaphore(value: 0)
+            var candidate: Data?
+            var errOut: Error?
+            URLSession.shared.dataTask(with: req) { data, resp, err in
+                if let http = resp as? HTTPURLResponse, http.statusCode >= 200 && http.statusCode < 300 {
+                    candidate = data
+                } else {
+                    errOut = err
+                }
+                sem.signal()
+            }.resume()
+            _ = sem.wait(timeout: .now() + 50)
+            try token.throwIfCancelled()
+            if let bin = candidate, bin.count > 1_000_000 {
+                fetched = bin
+                break
+            }
+            lastErr = errOut
+        }
+        guard let bin = fetched else {
+            if let e = lastErr { throw e }
             throw NSError(domain: "YTDownload", code: 20, userInfo: [NSLocalizedDescriptionKey: "Failed to download yt-dlp_macos update."])
         }
         let dest = ToolPaths.writableToolsDir.appendingPathComponent("yt-dlp")
@@ -1684,9 +1761,14 @@ final class DownloadEngine {
         var entries: [CachedPlaylistEntry] = []
         var title = ""
         do {
+            var enumArgs = ["--ignore-config", "--no-warnings", "--sleep-requests", "1", "--yes-playlist", "--flat-playlist", "--lazy-playlist", "-j"]
+            if let cookies = ToolPaths.findCookiesFile() {
+                enumArgs += ["--cookies", cookies]
+            }
+            enumArgs += ["--", scopedUrl]
             _ = try runProcess(
                 ytdlp,
-                ["--ignore-config", "--no-warnings", "--yes-playlist", "--flat-playlist", "--lazy-playlist", "-j", "--", scopedUrl],
+                enumArgs,
                 onStdout: { line in
                     guard let data = line.data(using: .utf8),
                           let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return }
@@ -1891,8 +1973,12 @@ final class DownloadEngine {
             var args = [
                 "--ignore-config", "--no-warnings", "--no-playlist",
                 "--ffmpeg-location", ffmpegDir,
-                "--socket-timeout", "20", "--retries", "3", "--fragment-retries", "3"
+                "--socket-timeout", "20", "--retries", "3", "--fragment-retries", "3",
+                "--sleep-requests", "1"
             ]
+            if let cookies = ToolPaths.findCookiesFile() {
+                args += ["--cookies", cookies]
+            }
             if let ref = resolved.referer {
                 args += ["--referer", ref]
             }
